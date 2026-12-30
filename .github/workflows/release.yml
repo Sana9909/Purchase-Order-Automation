@@ -1,0 +1,64 @@
+name: Release
+on:
+  workflow_call:
+    inputs: { environment: { type: string, required: true } }
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: ${{ inputs.environment }}
+    env:  # variables of the GitHub environment, taken from `terraform output`
+      RG: ${{ vars.RESOURCE_GROUP }}
+      ACR: ${{ vars.REGISTRY }}
+      NAME: ${{ vars.APP_NAME }}      # for example app-poauto-prod
+      SUFFIX: ${{ vars.APP_SUFFIX }}
+      SERVICES: "classification attachment po-processing inquiry workflow reporting sap-adapter mail api"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: azure/login@v2
+        with: { client-id: "${{ vars.AZURE_CLIENT_ID }}", tenant-id: "${{ vars.AZURE_TENANT_ID }}", subscription-id: "${{ vars.AZURE_SUBSCRIPTION_ID }}" }
+      - name: Build and push
+        run: |
+          az acr login -n "$ACR"
+          docker build -t "$ACR.azurecr.io/poauto:$GITHUB_SHA" .
+          docker push "$ACR.azurecr.io/poauto:$GITHUB_SHA"
+      - name: Update the database schema
+        # Runs while the old version is still live, so every change must also suit the old version.
+        run: |
+          JOB="job-migrate-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          az container create -g "$RG" -n "$JOB" --image "$ACR.azurecr.io/poauto:$GITHUB_SHA" --os-type Linux --cpu 1 --memory 2 \
+            --restart-policy Never --subnet "${{ vars.JOB_SUBNET }}" --assign-identity "${{ vars.JOB_IDENTITY }}" --acr-identity "${{ vars.JOB_IDENTITY }}" \
+            --command-line "poauto migrate" --environment-variables PO_ENV=local PO_DATABASE_ENTRA_AUTH=true \
+            "PO_DATABASE_URL=${{ vars.JOB_DATABASE_URL }}" "PO_DATABASE_APP_ROLE=${{ vars.JOB_APP_ROLE }}" "AZURE_CLIENT_ID=${{ vars.JOB_CLIENT_ID }}" -o none
+          for _ in $(seq 60); do
+            STATE=$(az container show -g "$RG" -n "$JOB" --query "containers[0].instanceView.currentState.state" -o tsv)
+            [ "$STATE" = Terminated ] && break; sleep 5
+          done
+          CODE=$(az container show -g "$RG" -n "$JOB" --query "containers[0].instanceView.currentState.exitCode" -o tsv)
+          az container logs -g "$RG" -n "$JOB" || true
+          az container delete -g "$RG" -n "$JOB" --yes -o none
+          [ "$CODE" = 0 ]
+      - name: Start the new version in the staging slots
+        run: |
+          for S in $SERVICES; do
+            az webapp config container set -g "$RG" -n "$NAME-$S-$SUFFIX" -s staging --container-image-name "$ACR.azurecr.io/poauto:$GITHUB_SHA" -o none
+            FLAG=$(az webapp config appsettings list -g "$RG" -n "$NAME-$S-$SUFFIX" -s staging --query "[?name=='PO_CONSUMERS_ENABLED'].value" -o tsv)
+            [ "$FLAG" = false ] || { echo "The staging slot of $S could touch live mail"; exit 1; }
+            az webapp restart -g "$RG" -n "$NAME-$S-$SUFFIX" -s staging
+          done
+      - name: Check the new version
+        run: |
+          for _ in $(seq 60); do
+            if curl -fsS -m 10 "https://$NAME-api-$SUFFIX-staging.azurewebsites.net/readyz"; then OK=1; break; fi; sleep 10
+          done
+          [ "${OK:-}" = 1 ]
+          test "$(curl -s -o /dev/null -w '%{http_code}' "https://$NAME-api-$SUFFIX-staging.azurewebsites.net/api/dashboard")" = 401
+      - name: Swap
+        run: for S in $SERVICES; do az webapp deployment slot swap -g "$RG" -n "$NAME-$S-$SUFFIX" -s staging --target-slot production -o none; done
+      - name: Check production, and go back if it fails
+        run: |
+          for _ in $(seq 30); do
+            if curl -fsS -m 10 "https://$NAME-api-$SUFFIX.azurewebsites.net/readyz"; then exit 0; fi; sleep 10
+          done
+          for S in $SERVICES; do az webapp deployment slot swap -g "$RG" -n "$NAME-$S-$SUFFIX" -s staging --target-slot production -o none; done
+          echo "Rolled back"; exit 1

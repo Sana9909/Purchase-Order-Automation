@@ -1,0 +1,14 @@
+**
+!web/package*.json
+!web/index.html
+!web/tsconfig.json
+!web/vite.config.ts
+!web/src
+!src
+**/__pycache__
+**/*.egg-info
+!migrations
+!docker
+!alembic.ini
+!pyproject.toml
+!requirements.lock

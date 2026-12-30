@@ -1,0 +1,57 @@
+name: CI
+on:
+  pull_request:
+  push: { branches: [main] }
+  workflow_call:
+permissions: { contents: read }
+jobs:
+  server:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env: { POSTGRES_PASSWORD: test }
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 3s --health-retries 20
+    env: { PO_TEST_DATABASE_URL: "postgresql://postgres:test@localhost:5432/postgres" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip }
+      - run: pip install --require-hashes -r requirements.lock
+      - run: pip install -e ".[dev]" pip-audit
+      - run: ruff check src tests --select E9,F
+      - run: pytest -q -n 4
+      # CVE-2026-137940: a crash in Pillow's ImageMath, which nothing here calls (pdfplumber only imports Pillow). No fix existed
+      # on 2026-12-30. Remove this exception when Pillow releases one.
+      - run: pip-audit -r requirements.lock --disable-pip --ignore-vuln CVE-2026-137940
+  web:
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: web } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: web/package-lock.json }
+      - run: npm ci
+      - run: npm run build
+      - run: npm audit --omit=dev --audit-level=high
+  infra:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+      - run: terraform fmt -check -recursive infra
+      - run: terraform -chdir=infra init -backend=false
+      - run: terraform -chdir=infra validate
+      - run: terraform -chdir=infra test  # plans both environments with Azure mocked
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t poauto:ci .
+      - name: LibreOffice and the scanner work in the image
+        run: |
+          docker run --rm --entrypoint bash poauto:ci -c 'cd /tmp && echo hello > a.txt && soffice --headless --convert-to pdf a.txt && test -s a.pdf && clamd --version'
+      - uses: aquasecurity/trivy-action@0.33.1
+        with: { image-ref: "poauto:ci", severity: "CRITICAL", ignore-unfixed: true, exit-code: "1" }

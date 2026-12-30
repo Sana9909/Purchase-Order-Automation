@@ -1,0 +1,55 @@
+# Purchase order automation
+
+Reads purchase orders from a mailbox, checks them, simulates them in SAP and creates the sales order after approval.
+
+## Run it on one computer
+
+Needs Python 3.12 and Node 22. No Azure or SAP is needed: stand-ins and sample emails are used.
+
+```powershell
+python -m venv .venv
+.venv\Scripts\pip install -e ".[dev]"
+npm --prefix web ci
+npm --prefix web run build
+.venv\Scripts\poauto dev
+```
+
+Open http://127.0.0.1:8000. Drop more `.eml` files into `.data/mailbox/inbox`; replies appear in `.data/mailbox/sent`.
+
+## Test it
+
+```powershell
+.venv\Scripts\python -m pytest -q -n 4
+```
+
+## How it works
+
+Eight services share one image. Each has its own queue; events carry IDs, never email content.
+
+| Service | Does |
+|---|---|
+| mail | Fetches email, checks the sender (DMARC), stores it, sends replies |
+| classification | Finds the type and language |
+| attachment | Unpacks, scans for malware, reads files into text with positions |
+| po_processing | Extracts fields with the LLM, then checks them with ordinary code |
+| sap_adapter | Simulates, searches, creates, and finds out what happened after a timeout |
+| inquiry | Answers status questions |
+| workflow | Decides who must look, approvals, automatic booking |
+| reporting | Reports, alerts, retention |
+
+The API (`src/poauto/api`) is the only way in for the web app (`web/`).
+
+**Rules that must stay true**
+
+- The LLM only reads. It has no tools, and every value must appear in the source text.
+- A create is sent to SAP once per approval. After a timeout the app searches SAP; it never sends again by itself.
+- The database refuses a second active PO with the same customer and PO number.
+- Logs hold IDs and codes, never content, addresses or prices.
+- `audit_log` can only be added to.
+- Staging and production refuse to start with a local stand-in.
+
+## Documents
+
+- [Deployment and go-live](docs/deployment.md)
+- [Runbooks](docs/runbooks.md)
+- [User guide](docs/user-guide.md)
