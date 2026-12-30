@@ -245,9 +245,9 @@ def test_exception_text_never_reaches_application_insights():
 def test_database_role_cannot_touch_schema_or_audit(kit, database_url):
     engine = kit.db.kw["bind"]
     with engine.begin() as c:
-        c.execute(text("DO $$ BEGIN CREATE ROLE app_role LOGIN; EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $$"))
+        c.execute(text("DO $$ BEGIN CREATE ROLE app_role LOGIN PASSWORD 'test'; EXCEPTION WHEN duplicate_object OR unique_violation THEN NULL; END $$"))
     grant_app_role(Settings(env="test", database_url=database_url, database_app_role="app_role", _env_file=None), engine)
-    e = create_engine(engine.url.set(username="app_role"))
+    e = create_engine(engine.url.set(username="app_role", password="test"))
     with e.begin() as c:
         c.execute(text("INSERT INTO audit_log (at, actor, action, entity, detail) VALUES (now(), 'a', 'b', 'c', '{}')"))
         c.execute(text("UPDATE customers SET name = 'x'"))
