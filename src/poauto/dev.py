@@ -7,6 +7,8 @@ from datetime import timedelta
 from email.message import EmailMessage
 from pathlib import Path
 
+from sqlalchemy import make_url
+
 from .cli import import_master, migrate
 from .services.app import build
 from .shared import telemetry
@@ -65,6 +67,11 @@ def sample_master(folder: Path):
             csv.writer(f).writerows(rows)
 
 
+def in_database(uri: str, name: str) -> str:
+    """The same server, another database. On Linux and Mac the address ends in a folder, so it cannot be cut at the last slash."""
+    return make_url(uri).set(drivername="postgresql+psycopg", database=name).render_as_string(hide_password=False)
+
+
 def run_dev(port: int):
     import pgserver
     import uvicorn
@@ -79,7 +86,7 @@ def run_dev(port: int):
             if attempt == 7:
                 raise
     server.psql("SELECT 'CREATE DATABASE poauto' WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname='poauto')\\gexec")
-    url = server.get_uri().replace("postgresql://", "postgresql+psycopg://").rsplit("/", 1)[0] + "/poauto"
+    url = in_database(server.get_uri(), "poauto")
     app = build(Settings(env="local", database_url=url, poll_seconds=10, _env_file=None))
     telemetry.setup("dev")
     migrate(app.db.kw["bind"])

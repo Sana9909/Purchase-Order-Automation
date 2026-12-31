@@ -273,3 +273,12 @@ def test_backlog_is_shared_between_workers(kit):
     assert not t.is_alive()
     assert sorted(p.po_number for p in kit.pos() if p.state == "awaiting_approval") == sorted(f"PO-{i}" for i in range(60))
     assert kit.all(DeadLetter) == []
+
+
+@pytest.mark.parametrize("uri", ["postgresql://postgres:@127.0.0.1:5432/postgres", "postgresql://postgres:@/postgres?host=/tmp/a/.localdb"])
+def test_local_database_address_on_every_system(uri):
+    from sqlalchemy import make_url
+
+    from poauto.dev import in_database
+    old, new = make_url(uri), make_url(in_database(uri, "poauto"))
+    assert (new.drivername, new.database, new.host, new.port, dict(new.query)) == ("postgresql+psycopg", "poauto", old.host, old.port, dict(old.query))
