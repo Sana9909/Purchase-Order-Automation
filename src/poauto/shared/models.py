@@ -46,7 +46,7 @@ class Email(Base):
     translation: Mapped[str | None]
     storage_prefix: Mapped[str]
     correlation_id: Mapped[str]
-    received_at: Mapped[datetime]
+    received_at: Mapped[datetime] = mapped_column(index=True)
     created_at: Mapped[datetime] = mapped_column(default=now, index=True)
     purged_at: Mapped[datetime | None]
 
@@ -124,6 +124,9 @@ class PurchaseOrder(Base):
     approved_by: Mapped[str | None]
     sap_order: Mapped[str | None] = mapped_column(index=True)
     wrong_order: Mapped[bool] = mapped_column(default=False)
+    # Counted once, when the order is booked: how many fields were read, and how many of them right.
+    fields_total: Mapped[int | None]
+    fields_right: Mapped[int | None]
     claimed_by: Mapped[str | None]
     claimed_at: Mapped[datetime | None]
     prompt_version: Mapped[str | None]
@@ -135,11 +138,12 @@ class PurchaseOrder(Base):
 class LineItem(Base):
     """PO processing. Typed values, rebuilt from field_values at each validation."""
     __tablename__ = "po_line_items"
-    __table_args__ = (UniqueConstraint("po_id", "line_no"),)
+    __table_args__ = (UniqueConstraint("po_id", "line_no"),
+                      Index("ix_po_line_items_history", "sku", "po_id", postgresql_include=["quantity", "price"]))
     id: Mapped[uuid.UUID] = pk()
     po_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("purchase_orders.id"), index=True)
     line_no: Mapped[int]
-    sku: Mapped[str | None] = mapped_column(index=True)
+    sku: Mapped[str | None]
     quantity: Mapped[Decimal | None] = mapped_column(Numeric(18, 3))
     unit: Mapped[str | None]
     price: Mapped[Decimal | None] = mapped_column(Numeric(18, 4))
@@ -183,6 +187,7 @@ class StepRun(Base):
 class ReviewTask(Base):
     """Workflow service."""
     __tablename__ = "review_tasks"
+    __table_args__ = (Index("ix_review_tasks_open", "opened_at", postgresql_where=text("closed_at IS NULL")),)
     id: Mapped[uuid.UUID] = pk()
     po_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("purchase_orders.id"), index=True)
     email_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("emails.id"), index=True)
@@ -205,7 +210,7 @@ class SapCall(Base):
     request: Mapped[dict]
     response: Mapped[dict | None]
     outcome: Mapped[str] = mapped_column(default="pending")
-    created_at: Mapped[datetime] = mapped_column(default=now)
+    created_at: Mapped[datetime] = mapped_column(default=now, index=True)
     ended_at: Mapped[datetime | None]
 
 

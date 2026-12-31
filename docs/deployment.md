@@ -35,7 +35,7 @@ Do all of this for staging first, with a test mailbox and the SAP sandbox.
 - [ ] An email with a failed DMARC result, and one from an unknown domain, both stop for review.
 - [ ] A Word file, an old `.xls`, a scan and a password-protected PDF each behave as the user guide says.
 - [ ] The EICAR test file is refused.
-- [ ] A load of three times the busiest hour clears within the target.
+- [ ] A load of three times the busiest hour clears within the target, on staging with the real AI and the SAP test system. SAP is the likely limit: the app makes one call at a time and about four for each order, so orders an hour ≈ 3600 ÷ (4 × seconds per SAP call). Enter the measured times in `tools/load_test.py` to estimate first.
 - [ ] **Roll back** was run once in staging, and the app worked afterwards.
 - [ ] A database restore was practised and timed (see runbooks).
 - [ ] An alert reached the on-call person.

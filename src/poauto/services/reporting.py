@@ -1,18 +1,16 @@
 """Reporting service: counts, turnaround, the automatic booking gate, alerts and retention."""
+from collections import defaultdict
 from datetime import timedelta
-from decimal import Decimal
 
-from sqlalchemy import case, func, or_, select, update
+from sqlalchemy import func, select, update
 
 from ..shared.db import get_setting
 from ..shared.events import Event
-from ..shared.models import (Attachment, AuditLog, Customer, DeadLetter, Email, FieldValue, LlmCall, Outbox, PurchaseOrder, ReviewTask,
+from ..shared.models import (Attachment, AuditLog, Customer, DeadLetter, Email, LlmCall, Outbox, PurchaseOrder, ReviewTask,
                              SapCall, ShadowResult, now)
 from ..shared.telemetry import alert
 from .app import App
-from .workflow import Refused
-
-SCORED = ("po_number", "ship_to", "currency", "total", "sku", "quantity", "unit", "price", "delivery_date")
+from .workflow import Refused, score
 
 
 def count(app: App, e: Event):
@@ -48,24 +46,31 @@ def _f(v):
     return None if v is None else float(v)
 
 
-def customer_record(s, customer_id: str) -> dict:
-    """The evidence for the automatic booking gate: accuracy on this customer's own booked POs."""
-    booked = select(PurchaseOrder.id).where(PurchaseOrder.customer_id == customer_id, PurchaseOrder.state == "booked", PurchaseOrder.kind == "po")
-    n = s.scalar(select(func.count()).select_from(booked.subquery()))
-    wrong = s.scalar(select(func.count()).select_from(booked.where(PurchaseOrder.wrong_order).subquery()))
-    first = (select(FieldValue.po_id, FieldValue.line_no, FieldValue.name, FieldValue.value.label("ai")).where(
-        FieldValue.source == "ai", FieldValue.po_id.in_(booked), FieldValue.name.in_(SCORED)).subquery())
-    final = (select(FieldValue.po_id, FieldValue.line_no, FieldValue.name, FieldValue.value.label("final")).where(
-        FieldValue.current, FieldValue.po_id.in_(booked), FieldValue.name.in_(SCORED)).subquery())
-    join = (first.c.po_id == final.c.po_id) & (first.c.line_no == final.c.line_no) & (first.c.name == final.c.name)
-    # A field counts when either side has a value. A dropped line or a field a person had to add is an error.
-    total, right = s.execute(select(func.count(), func.coalesce(func.sum(case((first.c.ai == final.c.final, 1), else_=0)), 0))
-                             .select_from(first).join(final, join, full=True).where(or_(first.c.ai.is_not(None), final.c.final.is_not(None)))).one()
-    return {"booked": n, "wrong": wrong, "fields": total, "accuracy": float(Decimal(right) / total) if total else None}
+def customer_records(s, *ids: str) -> dict[str, dict]:
+    """The evidence for the automatic booking gate: accuracy on each customer's own booked POs. No ids: every customer."""
+    booked = [PurchaseOrder.state == "booked", PurchaseOrder.kind == "po", *([PurchaseOrder.customer_id.in_(ids)] if ids else [])]
+    total, right, uncounted = defaultdict(int), defaultdict(int), []
+    out = {c: {"booked": 0, "wrong": 0, "fields": 0, "accuracy": None} for c in ids or s.scalars(select(Customer.id))}
+    for cid, n, wrong, a, b, counted in s.execute(select(
+            PurchaseOrder.customer_id, func.count(), func.count().filter(PurchaseOrder.wrong_order), func.sum(PurchaseOrder.fields_total),
+            func.sum(PurchaseOrder.fields_right), func.count(PurchaseOrder.fields_total)).where(*booked).group_by(PurchaseOrder.customer_id)):
+        out[cid] |= {"booked": n, "wrong": wrong}
+        total[cid], right[cid] = int(a or 0), int(b or 0)
+        if counted < n:
+            uncounted.append(cid)
+    if uncounted:  # booked by the previous version while a release was under way
+        for pid, cid in s.execute(select(PurchaseOrder.id, PurchaseOrder.customer_id).where(
+                *booked, PurchaseOrder.customer_id.in_(uncounted), PurchaseOrder.fields_total.is_(None))).all():
+            a, b = score(s, pid)
+            total[cid] += a
+            right[cid] += b
+    for cid, n in total.items():
+        out[cid] |= {"fields": n, "accuracy": right[cid] / n if n else None}
+    return out
 
 
-def gate(s, customer_id: str) -> tuple[bool, list[str], dict]:
-    g, rec = get_setting(s, "gate"), customer_record(s, customer_id)
+def gate(s, customer_id: str, rec: dict | None = None) -> tuple[bool, list[str], dict]:
+    g, rec = get_setting(s, "gate"), rec or customer_records(s, customer_id)[customer_id]
     missing = []
     if None in (g["min_pos"], g["min_accuracy"], g["spot_check_percent"]):
         missing.append("The business has not set the gate's numbers")

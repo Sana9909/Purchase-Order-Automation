@@ -282,8 +282,16 @@ def test_accuracy_counts_corrections(kit):
     kit.act(workflow.correct, kit.po().id, "ann", [{"line": 1, "name": "quantity", "value": "100"}])
     kit.approve(kit.po())
     with kit.db() as s:
-        rec = reporting.customer_record(s, "C1")
+        rec = reporting.customer_records(s)["C1"]
+        other = reporting.customer_records(s, "C2")["C2"]
     assert rec["booked"] == 1 and 0.8 < rec["accuracy"] < 1
+    assert other == {"booked": 0, "wrong": 0, "fields": 0, "accuracy": None}
+    with kit.db.begin() as s:  # an order booked by an older version has no count yet, and still counts
+        po = s.get(workflow.PurchaseOrder, kit.po().id)
+        assert po.fields_total == rec["fields"]
+        po.fields_total = po.fields_right = None
+    with kit.db() as s:
+        assert reporting.customer_records(s, "C1")["C1"] == rec
 
 
 def test_shadow_comparison(kit):

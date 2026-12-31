@@ -26,6 +26,15 @@ npm --prefix web run test:e2e
 
 The second test run clicks through review, approval and admin in the browser that is already installed (Edge on Windows, Chrome elsewhere). It starts its own copy of the app in a temporary folder, so your `.data` is not touched. The build comes first because the tests use the built web app.
 
+**Load test**
+
+```powershell
+.venv\Scripts\python tools/load_test.py --pos 300 --history 50000
+.venv\Scripts\python tools/load_test.py --pos 40 --realistic
+```
+
+It sends many orders at once to every service, each in its own process, with a temporary database and stand-ins. It shows which step and which database statement is slow, and fails if an order is lost, booked twice or changed. `--realistic` adds assumed waiting times for the AI, the document reader and SAP; set your own with `--ai-seconds`, `--read-seconds` and `--sap-seconds`. It measures this app, not Azure or SAP: the real test is on staging.
+
 ## How it works
 
 Eight services share one image. Each has its own queue; events carry IDs, never email content.

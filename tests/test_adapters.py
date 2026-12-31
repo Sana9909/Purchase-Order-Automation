@@ -282,3 +282,54 @@ def test_local_database_address_on_every_system(uri):
     from poauto.dev import in_database
     old, new = make_url(uri), make_url(in_database(uri, "poauto"))
     assert (new.drivername, new.database, new.host, new.port, dict(new.query)) == ("postgresql+psycopg", "poauto", old.host, old.port, dict(old.query))
+
+
+def test_service_bus_goes_to_the_next_email_at_once(kit, monkeypatch):
+    """Waiting on a finished email would limit the only SAP worker to a few hundred orders an hour."""
+    b = ServiceBusBus.__new__(ServiceBusBus)
+    b.db, b.max_deliveries, b.outage_hours = kit.db, 3, 6
+    mails, seen, waits = [["a1", "a2"], ["b1"]], [], []
+
+    class M:
+        delivery_count = 0
+
+        def __init__(self, name):
+            self.name = name
+
+        def __str__(self):
+            return Event(type="email.received", email_id="0" * 32, correlation_id=self.name).model_dump_json()
+
+    class R(Receiver):
+        session = None
+
+        def __init__(self, names):
+            super().__init__()
+            self.names = names
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            pass
+
+        def receive_messages(self, max_message_count, max_wait_time):
+            if not self.names:
+                waits.append(max_wait_time)
+            return [M(self.names.pop(0))] if self.names else []
+
+    class Client:
+        def get_queue_receiver(self, *_, **__):
+            return R(mails.pop(0))
+    b.client = Client()
+    monkeypatch.setattr("azure.servicebus.AutoLockRenewer.register", lambda *_, **__: None)
+    b.run("mail", lambda e: seen.append(e.correlation_id), lambda: not mails and len(seen) == 3)
+    assert seen == ["a1", "a2", "b1"] and waits and max(waits) < 1
+
+
+def test_migrations_build_exactly_the_tables_the_code_expects(kit):
+    from alembic.autogenerate import compare_metadata
+    from alembic.migration import MigrationContext
+
+    from poauto.shared.models import Base
+    with kit.db.kw["bind"].connect() as c:
+        assert compare_metadata(MigrationContext.configure(c), Base.metadata) == []

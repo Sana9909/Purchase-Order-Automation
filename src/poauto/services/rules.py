@@ -1,11 +1,13 @@
 """Fixed checks. No LLM output reaches SAP without passing these."""
+import functools
 import itertools
 import re
+from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal, InvalidOperation
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -135,6 +137,7 @@ class Validation:
         self.f = current_fields(s, po.id)
         self.reasons: list[Reason] = []
         self.verified: set[tuple[int, str]] = set()
+        self.setting = functools.cache(lambda key: get_setting(s, key))
 
     def bad(self, code, message, field=None, line=None):
         self.reasons.append(Reason(code=code, message=message, field=field, line=line))
@@ -162,18 +165,22 @@ class Validation:
         s, po = self.s, self.po
         kind = "enquiry" if po.kind == "enquiry" else "po"
         lines = sorted({ln for ln, _ in self.f if ln > 0})
-        for name in get_setting(s, f"mandatory_{kind}"):
+        for name in self.setting(f"mandatory_{kind}"):
             if not self.raw(0, name):
                 self.bad("missing", "Required field is missing", name)
         if not lines:
             self.bad("missing", "The order has no lines", "lines")
         for ln in lines:
-            for name in get_setting(s, f"mandatory_{kind}_line"):
+            for name in self.setting(f"mandatory_{kind}_line"):
                 if not self.raw(ln, name) and not (name == "delivery_date" and self.raw(0, name)):
                     self.bad("missing", "Required field is missing", name, ln)
         customer = self.check_sender()
         self.check_header(customer)
+        # Read all materials in one go. While this list is held, check_line finds them in the session.
+        known = s.scalars(select(Material).where(Material.sku.in_({v for ln in lines if (v := self.raw(ln, "sku"))}))).all()
         items = [self.check_line(ln, customer) for ln in lines]
+        del known
+        self.check_ranges(customer, [i for i in items if i.sku])
         self.check_total(items, kind)
         s.query(LineItem).filter(LineItem.po_id == po.id).delete()
         s.add_all(items)
@@ -263,21 +270,27 @@ class Validation:
                 item.delivery_date = options.pop()
                 if item.delivery_date < now().date():
                     self.bad("past_date", f"Delivery date {item.delivery_date} is in the past", "delivery_date", at or None)
-        if c and item.sku:
-            self.check_range(c, item)
         return item
 
-    def check_range(self, c, item):
-        past = self.s.execute(select(LineItem.quantity, LineItem.price).join(PurchaseOrder, PurchaseOrder.id == LineItem.po_id)
-                              .where(PurchaseOrder.customer_id == c.id, PurchaseOrder.state == "booked", LineItem.sku == item.sku,
-                                     PurchaseOrder.wrong_order.is_(False), PurchaseOrder.id != self.po.id)
-                              .order_by(PurchaseOrder.created_at.desc()).limit(50)).all()
-        if len(past) < 3:
+    def check_ranges(self, c, items):
+        """Compare each line with this customer's last 50 booked lines of the same material."""
+        if not c or not items:
             return
-        k = Decimal(str(get_setting(self.s, "range_factor")))
-        for name, value, seen in (("quantity", item.quantity, [p[0] for p in past if p[0]]), ("price", item.price, [p[1] for p in past if p[1]])):
-            if value is not None and seen and not min(seen) / k <= value <= max(seen) * k:
-                self.bad(f"unusual_{name}", f"{name.capitalize()} {value.normalize():f} is far from this customer's normal range", name, item.line_no)
+        newest = func.row_number().over(partition_by=LineItem.sku, order_by=PurchaseOrder.created_at.desc()).label("n")
+        rows = (select(LineItem.sku, LineItem.quantity, LineItem.price, newest).join(PurchaseOrder, PurchaseOrder.id == LineItem.po_id)
+                .where(PurchaseOrder.customer_id == c.id, PurchaseOrder.state == "booked", LineItem.sku.in_({i.sku for i in items}),
+                       PurchaseOrder.wrong_order.is_(False), PurchaseOrder.id != self.po.id).subquery())
+        past = defaultdict(list)
+        for sku, quantity, price in self.s.execute(select(rows.c.sku, rows.c.quantity, rows.c.price).where(rows.c.n <= 50)):
+            past[sku].append((quantity, price))
+        k = Decimal(str(self.setting("range_factor")))
+        for item in items:
+            old = past[item.sku]
+            if len(old) < 3:
+                continue
+            for name, value, seen in (("quantity", item.quantity, [p[0] for p in old if p[0]]), ("price", item.price, [p[1] for p in old if p[1]])):
+                if value is not None and seen and not min(seen) / k <= value <= max(seen) * k:
+                    self.bad(f"unusual_{name}", f"{name.capitalize()} {value.normalize():f} is far from this customer's normal range", name, item.line_no)
 
     def check_total(self, items, kind):
         po = self.po
@@ -316,9 +329,9 @@ class Validation:
 
     def check_confidence(self, kind):
         """Score = how well the page was read, lowered when nothing independent confirms the value."""
-        limits = get_setting(self.s, "confidence_thresholds")
-        header = set(get_setting(self.s, f"mandatory_{kind}"))
-        line = set(get_setting(self.s, f"mandatory_{kind}_line"))
+        limits = self.setting("confidence_thresholds")
+        header = set(self.setting(f"mandatory_{kind}"))
+        line = set(self.setting(f"mandatory_{kind}_line"))
         scores = []
         for (ln, name), fv in self.f.items():
             if fv.source == "human":

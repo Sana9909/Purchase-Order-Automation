@@ -4,7 +4,7 @@ import uuid
 from datetime import timedelta
 from decimal import Decimal
 
-from sqlalchemy import select
+from sqlalchemy import case, func, or_, select
 
 from ..shared import states as st
 from ..shared.db import get_setting
@@ -17,6 +17,8 @@ from .rules import WAIVABLE, squash
 CLAIM = timedelta(minutes=15)
 EDITABLE_HEADER = {"po_number", "buyer_name", "ship_to", "currency", "delivery_date", "tax", "freight", "total", "customer_id"}
 EDITABLE_LINE = {"sku", "description", "quantity", "unit", "price", "amount", "delivery_date"}
+
+SCORED = ("po_number", "ship_to", "currency", "total", "sku", "quantity", "unit", "price", "delivery_date")
 
 
 class Refused(Exception):
@@ -85,6 +87,19 @@ def request_create(s, po, actor):
     emit(s, "po.create_requested", po.email_id, po_id=str(po.id), run=po.run, attempt=po.create_attempt)
 
 
+def score(s, po_id) -> tuple[int, int]:
+    """How many fields the PO has, and how many the AI read exactly as they were booked."""
+    def values(name, *which):
+        return select(FieldValue.line_no, FieldValue.name, FieldValue.value.label(name)).where(
+            FieldValue.po_id == po_id, FieldValue.name.in_(SCORED), *which).subquery()
+    first, final = values("ai", FieldValue.source == "ai"), values("final", FieldValue.current)
+    join = (first.c.line_no == final.c.line_no) & (first.c.name == final.c.name)
+    # A field counts when either side has a value. A dropped line or a field a person had to add is an error.
+    total, right = s.execute(select(func.count(), func.coalesce(func.sum(case((first.c.ai == final.c.final, 1), else_=0)), 0))
+                             .select_from(first).join(final, join, full=True).where(or_(first.c.ai.is_not(None), final.c.final.is_not(None)))).one()
+    return total, right
+
+
 def on_booked(app: App, e: Event):
     with app.db.begin() as s:
         po = s.get(PurchaseOrder, e.data.po_id, with_for_update=True)
@@ -97,6 +112,7 @@ def on_booked(app: App, e: Event):
             return
         po.sap_order = e.data.sap_order
         st.transition(s, po, st.BOOKED, "sap_adapter", {"sap_order": po.sap_order})
+        po.fields_total, po.fields_right = score(s, po.id)
         close_tasks(s, po, "sap_adapter", "booked")
         share = get_setting(s, "gate")["spot_check_percent"]
         if po.auto_booked and share and random.SystemRandom().random() * 100 < float(share):

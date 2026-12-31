@@ -65,7 +65,7 @@ def evaluate(app, folder: Path) -> dict:
 
     from .adapters.reader import file_kind, text_blocks
     from .services.po_processing import HEADER, LINE, ground, words
-    from .services.reporting import SCORED
+    from .services.workflow import SCORED
     tally, samples = defaultdict(lambda: [0, 0]), defaultdict(list)
     for case in sorted(p for p in folder.iterdir() if (p / "expected.json").exists()):
         want = json.loads((case / "expected.json").read_text("utf-8"))

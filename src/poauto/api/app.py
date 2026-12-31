@@ -389,9 +389,9 @@ def create_app(app: App, web: Path | None = None) -> FastAPI:
     @api.get("/api/admin")
     def admin(u: User = Admin):
         with db() as s:
-            out = []
+            out, records = [], reporting.customer_records(s)
             for c in s.scalars(select(Customer).order_by(Customer.name)):
-                ok, missing, rec = reporting.gate(s, c.id)
+                ok, missing, rec = reporting.gate(s, c.id, records[c.id])
                 out.append({**row(c), "gate_open": ok, "gate_missing": missing, **rec})
             dead = s.scalars(select(DeadLetter).where(DeadLetter.resolved_at.is_(None)).order_by(DeadLetter.created_at).limit(200)).all()
             return {"settings": {k: get_setting(s, k) for k in DEFAULTS}, "customers": out,

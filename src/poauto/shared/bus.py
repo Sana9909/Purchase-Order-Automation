@@ -113,6 +113,7 @@ class PostgresBus:
 
 class ServiceBusBus:
     """Azure Service Bus: a session-enabled queue per service, named after it."""
+    IDLE = 0.2  # seconds to wait for another message of the same email before taking the next email
 
     def __init__(self, db, namespace: str, credential, max_deliveries: int = 6, outage_hours: float = 6):
         from azure.servicebus import ServiceBusClient
@@ -137,12 +138,15 @@ class ServiceBusBus:
                 try:
                     with self.client.get_queue_receiver(q, session_id=NEXT_AVAILABLE_SESSION, max_wait_time=5) as r:
                         renewer.register(r, r.session)
-                        for m in r:
-                            wait = self._handle(service, handler, r, m, stop)
+                        # Iterating over the receiver would wait the full 5 seconds after each email's last message.
+                        found = r.receive_messages(max_message_count=1, max_wait_time=5)
+                        while found:
+                            wait = self._handle(service, handler, r, found[0], stop)
                             if wait:
                                 self._sleep(wait, stop)
                             if stop():
                                 break
+                            found = r.receive_messages(max_message_count=1, max_wait_time=self.IDLE)
                 except OperationTimeoutError:
                     continue  # no session had work
                 except Exception:
