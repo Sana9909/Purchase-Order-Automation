@@ -60,6 +60,17 @@ class ShipToBody(Body):
     code: str = Field(min_length=1, max_length=20)
 
 
+class ReplyBody(Body):
+    text: str = Field(max_length=20_000)
+
+
+class NewEmail(Body):
+    id: uuid.UUID
+    to: str = Field(max_length=254)
+    subject: str = Field(max_length=500)
+    text: str = Field(max_length=20_000)
+
+
 class ApproveBody(Body):
     run: int
 
@@ -249,6 +260,13 @@ def create_app(app: App, web: Path | None = None) -> FastAPI:
                 log.exception("email cannot be shown")
         return out
 
+    @api.get("/api/sent")
+    def sent(page: int = Query(1, ge=1), u: User = View):
+        with db() as s:
+            rows = s.scalars(select(Reply).order_by(Reply.created_at.desc()).offset((page - 1) * PAGE).limit(PAGE)).all()
+            return {"total": s.scalar(select(func.count()).select_from(Reply)), "page_size": PAGE,
+                    "items": [{**row(r, "thread_key", "request_key"), "by_hand": r.request_key.startswith(Reply.BY_HAND)} for r in rows]}
+
     @api.get("/api/tasks")
     def tasks(u: User = View):
         with db() as s:
@@ -339,6 +357,14 @@ def create_app(app: App, web: Path | None = None) -> FastAPI:
     @api.post("/api/emails/{eid}/reclassify")
     def reclassify(eid: uuid.UUID, b: Reclassify, u: User = Review):
         return act(workflow.reclassify, eid, u.name, b.category)
+
+    @api.post("/api/emails/{eid}/reply")
+    def reply(eid: uuid.UUID, b: ReplyBody, u: User = Review):
+        return act(workflow.reply_by_hand, eid, u.name, b.text)
+
+    @api.post("/api/sent")
+    def new_email(b: NewEmail, u: User = Review):
+        return act(workflow.new_email, b.id, u.name, b.to, b.subject, b.text)
 
     @api.post("/api/pos/{pid}/claim")
     def claim(pid: uuid.UUID, u: User = Review):

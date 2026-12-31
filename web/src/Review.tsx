@@ -3,9 +3,9 @@ import { post, raw, type Any } from './api'
 import { Source } from './Source'
 import { cap, Dialog, money, Problem, Tag, useLoad, when, words } from './ui'
 
-const HEADER = ['po_number', 'customer_id', 'buyer_name', 'ship_to', 'currency', 'delivery_date', 'tax', 'freight', 'total']
+const HEADER = ['po_number', 'po_date', 'customer_id', 'buyer_name', 'ship_to', 'bill_to', 'currency', 'payment_terms', 'delivery_date', 'tax', 'freight', 'total']
 const LINE = ['sku', 'description', 'quantity', 'unit', 'price', 'amount', 'delivery_date']
-const LABEL: Any = { po_number: 'PO number', customer_id: 'Customer (SAP number)', buyer_name: 'Buyer in document', ship_to: 'Ship-to', sku: 'Item number', price: 'Unit price', amount: 'Line amount', delivery_date: 'Delivery date' }
+const LABEL: Any = { po_number: 'PO number', customer_id: 'Customer (SAP number)', buyer_name: 'Buyer in document', ship_to: 'Ship-to', po_date: 'PO date', bill_to: 'Bill-to', sku: 'Item number', price: 'Unit price', amount: 'Line amount', delivery_date: 'Delivery date' }
 const SOURCE = ['sender_not_genuine', 'unknown_sender', 'new_ship_to', 'message_id_conflict']
 const label = (n: string) => LABEL[n] ?? cap(n)
 const key = (line: number, name: string) => `${line}:${name}`

@@ -11,7 +11,7 @@ from ..shared.models import LlmCall
 from .reader import Block
 
 log = logging.getLogger("poauto.llm")
-PROMPT_VERSION = "2026-12-1"
+PROMPT_VERSION = "2026-12-2"
 CATEGORIES = ("new_po", "availability_enquiry", "status_enquiry", "po_change", "po_cancellation", "other")
 
 
@@ -36,8 +36,11 @@ class Line(Strict):
 
 class Order(Strict):
     po_number: Cited
+    po_date: Cited
     buyer_name: Cited
     ship_to: Cited
+    bill_to: Cited
+    payment_terms: Cited
     currency: Cited
     delivery_date: Cited
     tax: Cited
@@ -70,7 +73,7 @@ EXTRACT = UNTRUSTED + (
     "Extract every purchase order (or availability enquiry) from the numbered text blocks. Copy each value exactly as "
     "written, in its original language and number format: do not translate, convert, calculate or complete it. "
     "List in 'blocks' the numbers of the blocks that contain the value. If a value is not written, use null and []. "
-    "'sku' is the item or part number. 'price' is the unit price. Dates and currencies are copied as written. "
+    "'sku' is the item or part number. 'price' is the unit price. 'po_date' is the date of the order itself, not of delivery. 'bill_to' is the invoice address. Dates and currencies are copied as written. "
     "Keep separate orders separate. If the text holds no order, return an empty list.")
 CLASSIFY = UNTRUSTED + (
     f"Classify the email. category is one of {', '.join(CATEGORIES)}. new_po: places an order. availability_enquiry: asks "
@@ -147,6 +150,7 @@ class RulesLlm:
     model_version = "rules-1"
     LABELS = {
         "po_number": r"(?:purchase order|po|order)\s*(?:number|no\.?|#)|bestellnummer", "buyer_name": r"buyer|besteller",
+        "po_date": r"(?:po|order) date|bestelldatum", "bill_to": r"bill[- ]to|rechnungsadresse", "payment_terms": r"payment terms|zahlungsbedingungen",
         "ship_to": r"ship[- ]to|lieferadresse", "currency": r"currency|währung", "tax": r"tax|mwst", "freight": r"freight|fracht",
         "delivery_date": r"delivery date|liefertermin", "total": r"(?:grand )?total|gesamt"}
     COLS = {"sku": ("sku", "item", "artikel"), "description": ("description", "bezeichnung"), "quantity": ("qty", "quantity", "menge"),
@@ -210,4 +214,7 @@ class RulesLlm:
         return re.findall(r"\bPO[-\w]*\d[-\w]*", f"{subject}\n{body}")
 
     def translate(self, text):
-        return "[Translation needs Azure AI Foundry]\n" + text
+        """Knows the phrases of the sample emails only. Real translation needs Azure AI Foundry."""
+        for de, en in (("Guten Tag", "Hello"), ("bitte beachten Sie unsere Bestellung im Anhang", "please see our order attached"), ("Mit freundlichen Grüßen", "Kind regards")):
+            text = re.sub(re.escape(de), en, text, flags=re.I)
+        return "[Local stand-in: translates a few sample phrases only]\n" + text

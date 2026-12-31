@@ -1,12 +1,13 @@
 """Reporting service: counts, turnaround, the automatic booking gate, alerts and retention."""
+import uuid
 from collections import defaultdict
 from datetime import timedelta
 
-from sqlalchemy import func, select, update
+from sqlalchemy import case, func, or_, select, update
 
 from ..shared.db import get_setting
 from ..shared.events import Event
-from ..shared.models import (Attachment, AuditLog, Customer, DeadLetter, Email, LlmCall, Outbox, PurchaseOrder, ReviewTask,
+from ..shared.models import (Attachment, AuditLog, Customer, DeadLetter, Email, LlmCall, Outbox, PurchaseOrder, Reply, ReviewTask,
                              SapCall, ShadowResult, now)
 from ..shared.telemetry import alert
 from .app import App
@@ -33,13 +34,48 @@ def summary(s, days: int = 30) -> dict:
     reasons = s.execute(select(func.jsonb_array_elements(ReviewTask.reasons).op("->>")("code").label("c"), func.count())
                         .where(ReviewTask.opened_at >= since).group_by("c").order_by(func.count().desc()).limit(10)).all()
     shadow = s.execute(select(func.count(), func.count().filter(ShadowResult.differences == [])).where(ShadowResult.compared_at >= since)).one()
-    return {"states": states, "categories": categories, "median_turnaround_seconds": _f(turn[0]), "p95_turnaround_seconds": _f(turn[1]),
+    wrote = s.scalar(select(func.percentile_cont(0.5).within_group(func.extract("epoch", Reply.created_at - Email.received_at)))
+                     .join(Email, Email.id == Reply.email_id).where(Reply.status == "sent", Reply.created_at >= since))
+    return {"states": states, "emails": email_results(s, since), "quality": quality(s, since), "sap": sap_results(s, since), "median_reply_seconds": _f(wrote), "categories": categories, "median_turnaround_seconds": _f(turn[0]), "p95_turnaround_seconds": _f(turn[1]),
             "reviews_closed": review[0], "median_review_seconds": _f(review[1]),
             "daily": [{"day": d.date().isoformat(), "received": r, "booked": b} for d, r, b in daily],
             "review_reasons": [{"code": c, "count": n} for c, n in reasons],
             "open_tasks": s.scalar(select(func.count()).select_from(ReviewTask).where(ReviewTask.closed_at.is_(None))),
             "shadow": {"compared": shadow[0], "matching": shadow[1]},
             "ai_cost_today": _f(s.scalar(select(func.sum(LlmCall.cost)).where(LlmCall.created_at >= now().replace(hour=0, minute=0, second=0, microsecond=0)))) or 0}
+
+
+def email_results(s, since) -> dict:
+    """Every email counts once: failed, else with a person, else still being worked on, else successful."""
+    dead = [uuid.UUID(x) for x in s.scalars(select(DeadLetter.event["email_id"].astext).where(DeadLetter.resolved_at.is_(None)))]
+    failed = or_(Email.id.in_(select(PurchaseOrder.email_id).where(PurchaseOrder.state == "failed")), Email.id.in_(dead))
+    person = Email.id.in_(select(ReviewTask.email_id).where(ReviewTask.closed_at.is_(None), ReviewTask.type != "spot_check"))
+    working = or_(Email.category.is_(None), Email.id.in_(select(PurchaseOrder.email_id).where(PurchaseOrder.finished_at.is_(None))))
+    result = case((failed, "failed"), (person, "in_review"), (working, "working"), else_="successful").label("r")
+    n = dict(s.execute(select(result, func.count()).where(Email.created_at >= since).group_by(result)).all())
+    total = sum(n.values())
+    return {"total": total, "processed": total - n.get("working", 0), **{k: n.get(k, 0) for k in ("in_review", "failed", "successful")}}
+
+
+def quality(s, since) -> dict:
+    """Booked orders only: how many went through untouched, and how well the AI read them."""
+    touched = or_(PurchaseOrder.id.in_(select(ReviewTask.po_id).where(ReviewTask.type != "spot_check", ReviewTask.po_id.is_not(None))),
+                  PurchaseOrder.auto_booked.is_(False))
+    booked, untouched, corrected, total, right = s.execute(select(
+        func.count(), func.count().filter(~touched), func.count().filter(PurchaseOrder.fields_right < PurchaseOrder.fields_total),
+        func.sum(PurchaseOrder.fields_total), func.sum(PurchaseOrder.fields_right)).where(
+        PurchaseOrder.state == "booked", PurchaseOrder.kind == "po", PurchaseOrder.created_at >= since)).one()
+    return {"booked": booked, "untouched": untouched, "corrected": corrected, "fields": int(total or 0), "fields_right": int(right or 0)}
+
+
+def sap_results(s, since) -> dict:
+    """An order that got no answer may still have been booked: the later check in SAP decides."""
+    rows = s.execute(select(SapCall.operation, SapCall.outcome, func.count()).where(
+        SapCall.created_at >= since, SapCall.operation.in_(("simulate", "create")), SapCall.outcome != "pending").group_by(SapCall.operation, SapCall.outcome)).all()
+    out = {k: {"ok": 0, "refused": 0, "no_answer": 0} for k in ("simulate", "create")}
+    for operation, outcome, n in rows:
+        out[operation][{"ok": "ok", "success": "ok", "rejected": "refused"}.get(outcome, "no_answer")] += n
+    return out
 
 
 def _f(v):
@@ -134,10 +170,14 @@ def purge(app: App) -> int:
     with app.db() as s:
         old = s.execute(select(Email.id, Email.storage_prefix).where(Email.created_at < now() - timedelta(days=app.cfg.retention_days), Email.purged_at.is_(None),
                                                                      Email.id.not_in(busy), Email.id.not_in(open_)).limit(500)).all()
+    with app.db.begin() as s:  # emails that a person started belong to no received email
+        s.execute(update(Reply).where(Reply.email_id.is_(None), Reply.body != "", Reply.status.not_in(("queued", "sending")),
+                                      Reply.created_at < now() - timedelta(days=app.cfg.retention_days)).values(body="", subject="[deleted]"))
     for eid, prefix in old:
         app.storage.delete_prefix(prefix)
         with app.db.begin() as s:
             s.execute(update(Email).where(Email.id == eid).values(body_text="", subject="[deleted]", translation=None, sender_name="", purged_at=now()))
+            s.execute(update(Reply).where(Reply.email_id == eid).values(body="", subject="[deleted]"))
             s.execute(update(Attachment).where(Attachment.email_id == eid).values(name="[deleted]"))
             s.add(AuditLog(actor="retention", action="purge", entity=f"email:{eid}", detail={}))
     return len(old)

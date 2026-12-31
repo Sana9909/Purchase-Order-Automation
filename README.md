@@ -14,7 +14,7 @@ npm --prefix web run build
 .venv\Scripts\poauto dev
 ```
 
-Open http://127.0.0.1:8000. Drop more `.eml` files into `.data/mailbox/inbox`; replies appear in `.data/mailbox/sent`.
+Open http://127.0.0.1:8000. Drop more `.eml` files into `.data/mailbox/inbox`; replies appear in `.data/mailbox/sent`. [The sample emails](docs/scenarios.md) cover every scenario of the use case brief.
 
 ## Test it
 

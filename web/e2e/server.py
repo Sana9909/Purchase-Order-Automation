@@ -44,6 +44,6 @@ if __name__ == "__main__":
     seed(inbox)
     threading.Thread(target=stop_with_parent, daemon=True).start()
     try:
-        run_dev(port)
+        run_dev(port, scenarios=False)
     except KeyboardInterrupt:
         pass

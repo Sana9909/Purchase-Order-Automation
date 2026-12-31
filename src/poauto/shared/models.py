@@ -62,9 +62,10 @@ class MailboxCursor(Base):
 class Reply(Base):
     """Mail service. The row is written before sending; an unclear send is never repeated."""
     __tablename__ = "replies"
+    BY_HAND = "hand:"  # starts the request key of a reply that a person wrote
     id: Mapped[uuid.UUID] = pk()
     request_key: Mapped[str] = mapped_column(unique=True)
-    email_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("emails.id"), index=True)
+    email_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("emails.id"), index=True)  # empty: a person started this email
     recipient: Mapped[str]
     thread_key: Mapped[str] = mapped_column(index=True)
     subject: Mapped[str]

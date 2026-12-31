@@ -229,6 +229,8 @@ class Validation:
             else:
                 po.currency = code
                 self.verified.add((0, "currency"))
+        if (v := self.raw(0, "po_date")) and not dates(v, c.date_order if c else None):
+            self.bad("bad_date", "Not a readable date", "po_date")
 
     def check_line(self, ln: int, c) -> LineItem:
         item = LineItem(po_id=self.po.id, line_no=ln)

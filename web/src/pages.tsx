@@ -16,7 +16,7 @@ export function Dashboard() {
     <div className="stats">
       <a href="#/tasks"><b>{s.open_tasks}</b>Open tasks</a><a href="#/orders/awaiting_approval"><b>{st('awaiting_approval')}</b>Awaiting approval</a><a href="#/orders/needs_review"><b>{st('needs_review')}</b>Need review</a><a href="#/orders/booked"><b>{st('booked')}</b>Booked, 30 days</a>
     </div>
-    <div className="cols"><section><h2>Received and booked per day</h2><Bars rows={s.daily} /></section>
+    <div className="cols"><section><h2>Received and booked per day</h2><Bars rows={s.daily} /><h2>Emails, 30 days</h2><Results e={s.emails} /><h2>Emails by type, 30 days</h2><dl>{CATS.filter(c => s.categories[c]).map(c => <div key={c}><dt>{CAT[c]}</dt><dd>{s.categories[c]}</dd></div>)}</dl></section>
       <section><h2>System</h2><dl><dt>In progress</dt><dd>{busy}</dd><dt>Oldest waiting</dt><dd>{h.oldest_waiting_minutes} min</dd><dt>SAP errors, last hour</dt><dd>{h.sap_error_percent}% of {h.sap_calls_last_hour} calls</dd><dt>Automatic booking</dt><dd>{d.auto_create_enabled ? 'On' : 'Off'}</dd><dt>Automatic replies</dt><dd>{d.replies_enabled ? 'On' : 'Off'}</dd><dt>AI cost today</dt><dd>{s.ai_cost_today.toFixed(2)}</dd></dl></section></div></>
 }
 
@@ -24,7 +24,7 @@ function Bars({ rows }: { rows: Any[] }) {
   if (!rows.length) return <p className="quiet">No POs yet.</p>
   const max = Math.max(...rows.map(r => r.received)), w = 24
   return <figure><svg viewBox={`0 0 ${Math.max(rows.length, 14) * w} 130`} role="img" aria-label="POs received and booked per day">{rows.map((r, i) => <g key={r.day}><title>{`${r.day}: ${r.received} received, ${r.booked} booked`}</title><rect className="b1" x={i * w + 3} width={w - 6} y={110 - r.received / max * 100} height={r.received / max * 100} rx="2" /><rect className="b2" x={i * w + 3} width={w - 6} y={110 - r.booked / max * 100} height={r.booked / max * 100} rx="2" />
-    {(i === 0 || i === rows.length - 1) && <text x={i ? i * w + w - 3 : 3} y="125" textAnchor={i ? 'end' : 'start'}>{r.day.slice(5)}</text>}</g>)}</svg><figcaption><i className="k1" /> Received <i className="k2" /> Booked · highest day {max}</figcaption></figure>
+    {(i === 0 || i === rows.length - 1 && i > 2) && <text x={i ? i * w + w - 3 : 3} y="125" textAnchor={i ? 'end' : 'start'}>{r.day.slice(5)}</text>}</g>)}</svg><figcaption><i className="k1" /> Received <i className="k2" /> Booked · highest day {max}</figcaption></figure>
 }
 
 export function Tasks({ me }: { me: Any }) {
@@ -55,19 +55,37 @@ export function Orders({ state }: { state?: string }) {
     {data && <Pager page={page} total={data.total} size={data.page_size} go={setPage} />}</>
 }
 
-export function Mailbox({ category }: { category?: string }) {
+const TABS = (counts: Any, category?: string) => <nav className="tabs" aria-label="Email type"><a aria-current={!category ? 'page' : undefined} href="#/emails">All</a>{CATS.filter(c => counts?.[c] || c === category).map(c => <a key={c} aria-current={c === category ? 'page' : undefined} href={`#/mail/${c}`}>{CAT[c]} {counts?.[c] ?? 0}</a>)}<a aria-current={category === 'sent' ? 'page' : undefined} href="#/mail/sent">Sent</a></nav>
+
+function NewEmail({ onClose }: { onClose: () => void }) {
+  const [id] = useState(() => crypto.randomUUID()), [to, setTo] = useState(''), [subject, setSubject] = useState('')
+  return <Dialog title="New email" action="Send" noteLabel="Message" needNote onClose={onClose} onOk={async text => { await post('/sent', { id, to, subject, text }); onClose(); location.hash = '#/mail/sent' }}>
+    <label>To<input type="email" value={to} onChange={e => setTo(e.target.value)} /></label><label>Subject<input value={subject} onChange={e => setSubject(e.target.value)} maxLength={500} /></label></Dialog>
+}
+
+export function Sent({ me }: { me: Any }) {
+  const [page, setPage] = useState(1), [write, setWrite] = useState(false), { data, error, load } = useLoad(`/sent?page=${page}`, 5000)
+  return <><div className="row"><h1>Mailbox</h1><span className="grow" />{me.grants.includes('review') && <button onClick={() => setWrite(true)}>New email…</button>}</div>{TABS({}, 'sent')}{error && <Problem>{error}</Problem>}
+    {data && (!data.items.length ? <p className="quiet pad">Nothing sent yet.</p> : <div className="scroll"><table><thead><tr><th>Subject</th><th>To</th><th>Written by</th><th>Status</th><th>Time</th></tr></thead><tbody>{data.items.map((r: Any) => <tr key={r.id}><td>{r.email_id ? <a href={`#/emails/${r.email_id}`}>{r.subject}</a> : <details><summary>{r.subject}</summary><pre>{r.body}</pre></details>}</td><td>{r.recipient}</td><td>{r.by_hand ? 'A person' : 'The app'}</td><td><Tag v={r.status} /></td><td>{when(r.created_at)}</td></tr>)}</tbody></table></div>)}
+    {data && <Pager page={page} total={data.total} size={data.page_size} go={setPage} />}{write && <NewEmail onClose={() => { setWrite(false); void load() }} />}</>
+}
+
+export function Mailbox({ category, me }: { category?: string; me: Any }) {
+  const [write, setWrite] = useState(false)
   const [q, setQ] = useState(''), [page, setPage] = useState(1)
   const { data, error } = useLoad(`/emails?page=${page}&q=${encodeURIComponent(q)}${category ? `&category=${category}` : ''}`, 15000)
-  return <><h1>Mailbox</h1><nav className="tabs" aria-label="Email type"><a aria-current={!category ? 'page' : undefined} href="#/emails" onClick={() => setPage(1)}>All</a>{CATS.filter(c => data?.counts[c] || c === category).map(c => <a key={c} aria-current={c === category ? 'page' : undefined} href={`#/mail/${c}`} onClick={() => setPage(1)}>{CAT[c]} {data?.counts[c] ?? 0}</a>)}</nav>
+  return <><div className="row"><h1>Mailbox</h1><span className="grow" />{me.grants.includes('review') && <button onClick={() => setWrite(true)}>New email…</button>}</div>{write && <NewEmail onClose={() => setWrite(false)} />}{TABS(data?.counts, category)}
     <input type="search" aria-label="Search emails" placeholder="Subject or sender" value={q} onChange={e => { setQ(e.target.value); setPage(1) }} />{error && <Problem>{error}</Problem>}
     {data && (!data.items.length ? <p className="quiet pad">No emails match.</p> : <div className="scroll"><table><thead><tr><th>Subject</th><th>Sender</th><th>Type</th><th>Sender check</th><th>POs</th><th>Received</th></tr></thead><tbody>{data.items.map((m: Any) => <tr key={m.id}><td><a href={`#/emails/${m.id}`}>{m.subject || 'No subject'}</a></td><td>{m.sender}</td><td>{CAT[m.category ?? 'waiting']}</td><td><Tag v={m.dmarc} /></td><td>{m.po_states.map((s: string, i: number) => <Tag key={i} v={s} />)}</td><td>{when(m.received_at)}</td></tr>)}</tbody></table></div>)}
     {data && <Pager page={page} total={data.total} size={data.page_size} go={setPage} />}</>
 }
 
-const STEP: Any = { classify: 'Find the type', read: 'Read the files', extract: 'Find the fields', validate: 'Check', simulate: 'Simulate in SAP', answer: 'Answer' }
+const STEP: Any = { classify: 'Find the type', translate: 'Translate', read: 'Read the files', extract: 'Find the fields', validate: 'Check', simulate: 'Simulate in SAP', answer: 'Answer' }
 export function OneEmail({ id, me }: { id: string; me: Any }) {
   const { data: m, error, load } = useLoad(`/emails/${id}`, 8000)
-  const [english, setEnglish] = useState(''), [problem, setProblem] = useState(''), [close, setClose] = useState<Any | null>(null), [cat, setCat] = useState('')
+  const [asked, setEnglish] = useState(''), [problem, setProblem] = useState(''), [close, setClose] = useState<Any | null>(null), [cat, setCat] = useState(''), [answer, setAnswer] = useState(false)
+  const english = asked || m?.translation || ''
+  const same = CATS.slice(0, 6).includes(m?.category)
   if (!m) return error ? <Problem>{error}</Problem> : <p className="quiet pad">Loading…</p>
   const run = (f: () => Promise<unknown>) => f().then(() => { setProblem(''); return load() }).catch(e => setProblem((e as Error).message))
   const open = m.tasks.filter((t: Any) => !t.closed_at), can = me.grants.includes('review')
@@ -76,22 +94,28 @@ export function OneEmail({ id, me }: { id: string; me: Any }) {
     <div className="cols"><section><p>From {m.sender_name} &lt;{m.sender}&gt; <span className={`tag ${m.dmarc === 'pass' ? 'good' : 'bad'}`}>{m.dmarc === 'pass' ? 'Sender verified' : 'Sender not verified'}</span><br /><span className="quiet">{when(m.received_at)}</span></p>
       {m.html ? <iframe title="Email" sandbox="" srcDoc={`<style>body{font:14px system-ui;margin:12px}</style>${m.html}`} /> : <pre>{m.body_text}</pre>}
       {m.language && m.language !== 'en' && !english && <button onClick={() => run(async () => setEnglish((await post(`/emails/${id}/translate`)).text))}>Translate to English</button>}{english && <><h2>English, for reading only</h2><pre>{english}</pre></>}
+      {can && m.sender && <p><button onClick={() => setAnswer(true)}>Reply…</button></p>}
       <h2>Files</h2><ul>{m.attachments.map((a: Any) => <li key={a.id}>{a.name} <span className="quiet">{a.error ? `cannot be processed: ${words(a.error)}` : a.role === 'po' ? 'holds an order' : words(a.role)}</span></li>)}</ul>
       {m.replies.length > 0 && <><h2>Replies</h2>{m.replies.map((r: Any) => <div key={r.id}><Tag v={r.status} /> {when(r.created_at)}<pre>{r.body}</pre></div>)}</>}</section>
       <section><h2>Status tracker</h2><ol className="track"><li className="done">Received<small>{when(m.created_at)}</small></li>{m.steps.filter((s: Any) => STEP[s.step] || s.step.startsWith('check')).map((s: Any) => <li key={s.id} className={s.status}>{STEP[s.step] ?? 'Look for the order in SAP'}<small>{s.status === 'done' ? when(s.ended_at) : s.status === 'error' ? `Failed ${s.attempt} times, will retry` : 'Running'}</small></li>)}</ol>
         {m.pos.length > 0 && <><h2>POs in this email</h2><ul>{m.pos.map((p: Any) => <li key={p.id}><a href={`#/pos/${p.id}`}>{p.po_number ?? (p.kind === 'enquiry' ? 'Enquiry' : 'No number')}</a> <Tag v={p.state} /></li>)}</ul></>}
-        <h2>Type</h2><p>{CAT[m.category ?? 'waiting']}</p>{can && <div className="row"><select aria-label="New type" value={cat} onChange={e => setCat(e.target.value)}><option value="">Change type to…</option>{CATS.slice(0, 6).filter(c => c !== m.category).map(c => <option key={c} value={c}>{CAT[c]}</option>)}</select><button disabled={!cat} onClick={() => run(async () => { await post(`/emails/${id}/reclassify`, { category: cat }); setCat('') })}>Process again</button></div>}</section></div>
+        <h2>Type</h2><p>{CAT[m.category ?? 'waiting']}</p>{can && <div className="row"><select aria-label="New type" value={cat} onChange={e => setCat(e.target.value)}><option value="">{same ? `Same type: ${CAT[m.category]}` : 'Change type to…'}</option>{CATS.slice(0, 6).filter(c => c !== m.category).map(c => <option key={c} value={c}>{CAT[c]}</option>)}</select><button disabled={!cat && !same} onClick={() => run(async () => { await post(`/emails/${id}/reclassify`, { category: cat || m.category }); setCat('') })}>Process again</button></div>}</section></div>
+    {answer && <Dialog title={`Reply to ${m.sender}`} action="Send" noteLabel="Message" needNote onClose={() => setAnswer(false)} onOk={async text => { await post(`/emails/${id}/reply`, { text }); setAnswer(false); await load() }}>{m.dmarc !== 'pass' && <Problem>The sender is not verified. Do not share order details.</Problem>}</Dialog>}
     {close && <Dialog title="Mark this as done?" action="Done" noteLabel="What did you do?" needNote onClose={() => setClose(null)} onOk={async note => { await post(`/tasks/${close.id}/close`, { note }); setClose(null); await load() }} />}</>
 }
+
+const share = (n: number, of: number) => of ? `${(n / of * 100).toFixed(1)}%` : '–'
+const Results = ({ e }: { e: Any }) => <dl>{[['total', 'Total'], ['processed', 'Processed'], ['in_review', 'In manual review'], ['failed', 'Failed'], ['successful', 'Successful']].map(([k, n]) => <div key={k}><dt>{n}</dt><dd>{e[k]}</dd></div>)}</dl>
 
 export function Reports() {
   const [days, setDays] = useState(30), { data: s, error } = useLoad(`/reports?days=${days}`)
   if (!s) return error ? <Problem>{error}</Problem> : <p className="quiet pad">Loading…</p>
   const max = Math.max(1, ...s.review_reasons.map((r: Any) => r.count))
   return <><div className="row"><h1>Reports</h1><span className="grow" /><select aria-label="Period" value={days} onChange={e => setDays(Number(e.target.value))}>{[7, 30, 90, 365].map(d => <option key={d} value={d}>Last {d} days</option>)}</select></div>
-    <div className="stats"><div><b>{span(s.median_turnaround_seconds)}</b>Median time, email to booked</div><div><b>{span(s.p95_turnaround_seconds)}</b>95% are booked within</div><div><b>{span(s.median_review_seconds)}</b>Median time per task</div><div><b>{s.reviews_closed}</b>Tasks closed</div></div>
+    <div className="stats"><div><b>{span(s.median_turnaround_seconds)}</b>Median time, email to booked</div><div><b>{span(s.p95_turnaround_seconds)}</b>95% are booked within</div><div><b>{span(s.median_review_seconds)}</b>Median time per task</div><div><b>{s.reviews_closed}</b>Tasks closed</div><div><b>{span(s.median_reply_seconds)}</b>Median time, email to reply</div><div><b>{share(s.quality.untouched, s.quality.booked)}</b>Booked with no human touch</div><div><b>{share(s.quality.fields_right, s.quality.fields)}</b>Fields read correctly</div><div><b>{share(s.quality.corrected, s.quality.booked)}</b>Booked orders that were corrected</div></div>
     <div className="cols"><section><h2>Why POs needed a person</h2>{!s.review_reasons.length ? <p className="quiet">No reviews in this period.</p> : <ul className="hbars">{s.review_reasons.map((r: Any) => <li key={r.code}><span>{cap(r.code)}</span><i style={{ width: `${r.count / max * 100}%` }} /><b>{r.count}</b></li>)}</ul>}</section>
       <section><h2>POs by state</h2><dl>{Object.entries(s.states).map(([k, v]) => <div key={k}><dt>{cap(k)}</dt><dd>{String(v)}</dd></div>)}</dl><h2>Emails by type</h2><dl>{Object.entries(s.categories).map(([k, v]) => <div key={k}><dt>{CAT[k] ?? k}</dt><dd>{String(v)}</dd></div>)}</dl>
+        <h2>Emails by result</h2><Results e={s.emails} /><h2>SAP</h2><dl>{[['simulate', 'Simulations'], ['create', 'Orders created']].map(([k, n]) => <div key={k}><dt>{n}</dt><dd>{s.sap[k].ok} succeeded, {s.sap[k].refused} refused, {s.sap[k].no_answer} without an answer</dd></div>)}</dl>
         <h2>Shadow run</h2><p>{s.shadow.compared ? `${s.shadow.matching} of ${s.shadow.compared} orders keyed by hand match what the app read.` : 'No orders compared yet.'}</p></section></div></>
 }
 
@@ -113,7 +137,7 @@ export function Admin() {
       <td className="num">{c.booked}</td><td className="num">{c.wrong}</td><td className="num">{c.accuracy == null ? '–' : `${(c.accuracy * 100).toFixed(1)}%`}</td><td>{c.gate_missing.join('; ') || (c.rollout === 'auto' ? `Signed off by ${c.signed_off_by}` : 'Business sign-off')}</td></tr>)}</tbody></table></div></section>
     <details><summary>Checking rules and alert limits</summary><p className="quiet">Values are in JSON. A value that would break a check is refused. Every change is recorded with your name.</p>
       {['confidence_thresholds', 'price_tolerance_percent', 'range_factor', 'mandatory_po', 'mandatory_po_line', 'mandatory_enquiry', 'mandatory_enquiry_line', 'alerts'].map(k => <Rule key={k + JSON.stringify(s[k])} name={k} value={s[k]} save={v => set(k, v).then(load)} />)}</details>
-    <section><h2>Messages that could not be processed</h2>{!d.dead_letters.length ? <p className="quiet">None.</p> : <table><thead><tr><th>Step</th><th>Service</th><th>Error</th><th>Since</th><th /></tr></thead><tbody>{d.dead_letters.map((x: Any) => <tr key={x.id}><td><a href={`#/emails/${x.email_id}`}>{x.type}</a></td><td>{words(x.service)}</td><td>{x.error}</td><td>{when(x.created_at)}</td><td className="row"><button onClick={() => post(`/admin/dead-letters/${x.id}/retry`).then(load)}>Retry</button><button className="quietbtn" onClick={() => setAsk({ title: 'Dismiss this message?', text: 'It will not be processed. Handle the email by hand.', danger: true, run: () => post(`/admin/dead-letters/${x.id}/dismiss`) })}>Dismiss…</button></td></tr>)}</tbody></table>}</section>
+    <section><h2>Messages that could not be processed</h2>{!d.dead_letters.length ? <p className="quiet">None.</p> : <table><thead><tr><th>Step</th><th>Service</th><th>Error</th><th>Since</th><th /></tr></thead><tbody>{d.dead_letters.map((x: Any) => <tr key={x.id}><td><a href={x.type === 'reply.requested' ? '#/mail/sent' : `#/emails/${x.email_id}`}>{x.type}</a></td><td>{words(x.service)}</td><td>{x.error}</td><td>{when(x.created_at)}</td><td className="row"><button onClick={() => post(`/admin/dead-letters/${x.id}/retry`).then(load)}>Retry</button><button className="quietbtn" onClick={() => setAsk({ title: 'Dismiss this message?', text: 'It will not be processed. Handle the email by hand.', danger: true, run: () => post(`/admin/dead-letters/${x.id}/dismiss`) })}>Dismiss…</button></td></tr>)}</tbody></table>}</section>
     {ask && <Dialog title={ask.title} action="Confirm" danger={ask.danger} onClose={() => setAsk(null)} onOk={async () => { await ask.run(); setAsk(null); await load() }}><p>{ask.text}</p></Dialog>}</>
 }
 

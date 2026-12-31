@@ -92,6 +92,8 @@ class MockSap:
         self._up()
         if self.fault == "reject_simulate":
             raise SapRejected("Material is blocked for sale")
+        if bad := next((x.sku for x in o.lines if x.sku.startswith("BLOCKED")), None):
+            raise SapRejected(f"Material {bad} is blocked for sale")
         out, net = [], Decimal(0)
         for ln in o.lines:
             price = self.prices.get(ln.sku, ln.price if ln.price is not None else Decimal(1))

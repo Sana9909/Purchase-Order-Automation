@@ -70,3 +70,5 @@ Run `poauto evaluate` on the test set with the new version. Release it only if n
 ## Access
 
 Give and remove roles in Entra. Review them every quarter. Every action is in the audit trail with the person's name.
+
+**email_unclear** - Microsoft 365 did not confirm an email that a person wrote with **New email**. Look in the shared mailbox's Sent Items. Send it again only if it is not there.

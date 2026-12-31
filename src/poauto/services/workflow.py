@@ -1,5 +1,6 @@
 """Workflow service: the only one that changes a PO's state. People act through the functions below."""
 import random
+import re
 import uuid
 from datetime import timedelta
 from decimal import Decimal
@@ -15,7 +16,8 @@ from .app import App
 from .rules import WAIVABLE, squash
 
 CLAIM = timedelta(minutes=15)
-EDITABLE_HEADER = {"po_number", "buyer_name", "ship_to", "currency", "delivery_date", "tax", "freight", "total", "customer_id"}
+ADDRESS = re.compile(r"[^@\s,;:<>\"()]+@[^@\s,;:<>\"()]+\.[^@\s,;:<>\"()]+")
+EDITABLE_HEADER = {"po_number", "po_date", "buyer_name", "ship_to", "bill_to", "payment_terms", "currency", "delivery_date", "tax", "freight", "total", "customer_id"}
 EDITABLE_LINE = {"sku", "description", "quantity", "unit", "price", "amount", "delivery_date"}
 
 SCORED = ("po_number", "ship_to", "currency", "total", "sku", "quantity", "unit", "price", "delivery_date")
@@ -176,13 +178,49 @@ TEXT = {
 }
 
 
-def queue_reply(s, m: Email, key: str, subject: str, body: str):
+def queue_reply(s, m: Email, key: str, subject: str, body: str) -> bool:
     if s.scalars(select(Reply).where(Reply.request_key == key)).first():
-        return
+        return False
     r = Reply(request_key=key, email_id=m.id, recipient=m.sender, thread_key=m.thread_key, subject=subject, body=body, status="queued")
     s.add(r)
     s.flush()
     emit(s, "reply.requested", m.id, reply_id=str(r.id))
+    return True
+
+
+def reply_by_hand(s, email_id, user: str, text: str):
+    """A person answers from the app. The same text is never queued twice, so a double click sends one reply."""
+    m = s.get(Email, email_id, with_for_update=True)
+    if not m or m.purged_at or not m.sender:
+        raise Refused("This email cannot be answered")
+    if not text.strip():
+        raise Refused("Write a message first")
+    if get_setting(s, "mode") == "shadow":
+        raise Refused("Shadow run: no replies are sent. Answer from your own mailbox")
+    subject = m.subject if m.subject.lower().startswith("re:") else f"Re: {m.subject}"
+    if not queue_reply(s, m, f"{Reply.BY_HAND}{m.id}:{uuid.uuid5(m.id, text.strip())}", subject, text.strip()):
+        return
+    for t in s.scalars(select(ReviewTask).where(ReviewTask.email_id == m.id, ReviewTask.type == "email", ReviewTask.closed_at.is_(None))):
+        t.closed_at, t.closed_by, t.outcome = now(), user, "replied"
+    s.add(AuditLog(actor=user, action="reply", entity=f"email:{m.id}", detail={}))
+
+
+def new_email(s, key: uuid.UUID, user: str, to: str, subject: str, text: str):
+    """A person writes to somebody from the app. The page makes the key, so a double click sends one email."""
+    to = to.strip()
+    if len(to) > 254 or not ADDRESS.fullmatch(to):
+        raise Refused("Enter one email address")
+    if not subject.strip() or not text.strip():
+        raise Refused("Write a subject and a message")
+    if get_setting(s, "mode") == "shadow":
+        raise Refused("Shadow run: no emails are sent. Write from your own mailbox")
+    s.execute(select(func.pg_advisory_xact_lock(func.hashtextextended(str(key), 0))))
+    if s.get(Reply, key):
+        return
+    s.add(Reply(id=key, request_key=f"{Reply.BY_HAND}new:{key}", recipient=to, thread_key=f"new:{key}", subject=" ".join(subject.split()), body=text.strip(), status="queued"))
+    s.add(AuditLog(actor=user, action="new_email", entity=f"reply:{key}", detail={}))
+    s.flush()
+    emit(s, "reply.requested", key, reply_id=str(key))
 
 
 def answer_enquiry(s, po):

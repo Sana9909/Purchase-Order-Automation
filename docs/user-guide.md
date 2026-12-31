@@ -38,9 +38,18 @@ If a colleague has the PO open, you see their name and cannot edit it.
 
 - **Reject** when it should not be booked. **Cancelled by customer** when they withdrew it. Neither can be undone.
 - **Report a wrong order** at once if a booked order is wrong. Automatic booking stops for that customer. Correct the order in SAP yourself.
-- **Mailbox** shows every email. Its *Status tracker* shows how far it got. If the type is wrong, choose another and press *Process again*.
-- **Translate to English** is for reading only. Values are always taken from the original.
+- **Mailbox** shows every email. Its *Status tracker* shows how far it got. If the type is wrong, choose another and press *Process again*. The same button runs an email again with the same type. **Reply** answers the customer from the app and closes the task.
+- Emails in other languages are translated automatically; **Translate to English** asks again if that failed. The translation is for reading only. Values are always taken from the original.
 
 ## Shadow run
 
 A yellow notice on the dashboard says so. Key every order yourself, as before, with the customer's PO number as the reference.
+
+## Write a new email
+Open **Mailbox** and choose **New email…**. It goes to one address, from the shared mailbox. **Mailbox > Sent** lists everything the app and its users sent. Nothing is sent during a shadow run.
+
+## Read the reports
+- **Booked with no human touch**: share of booked orders that were booked automatically and never needed review.
+- **Fields read correctly**: share of fields in booked orders that nobody had to change.
+- **Emails by result**: each email counts once. *Processed* is everything that is no longer being worked on by the app.
+- **SAP, without an answer**: SAP did not reply in time. The app then looks in SAP before anything is sent again.

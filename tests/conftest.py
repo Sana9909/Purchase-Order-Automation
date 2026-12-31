@@ -8,7 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 from helpers import Kit  # noqa: E402
 from poauto.cli import migrate  # noqa: E402
-from poauto.dev import in_database  # noqa: E402
+from poauto.dev import in_database, local_database  # noqa: E402
 from poauto.services.app import build  # noqa: E402
 from poauto.shared.config import Settings  # noqa: E402
 from poauto.shared.models import Base  # noqa: E402
@@ -20,8 +20,7 @@ def database_url(worker_id):
     import psycopg
     base = os.environ.get("PO_TEST_DATABASE_URL")
     if not base:
-        import pgserver
-        base = pgserver.get_server(ROOT / ".testdb", cleanup_mode=None).get_uri()
+        base = local_database(ROOT / ".testdb", cleanup=None).get_uri()
     name = f"test_{worker_id}"
     with psycopg.connect(in_database(base, "postgres").replace("+psycopg", ""), autocommit=True) as c:
         c.execute(f"DROP DATABASE IF EXISTS {name} WITH (FORCE)")

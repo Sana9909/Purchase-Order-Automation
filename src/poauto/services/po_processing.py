@@ -15,7 +15,7 @@ from ..shared.steps import run_step
 from .app import App
 from .rules import Validation
 
-HEADER = ("po_number", "buyer_name", "ship_to", "currency", "delivery_date", "tax", "freight", "total")
+HEADER = ("po_number", "po_date", "buyer_name", "ship_to", "bill_to", "currency", "payment_terms", "delivery_date", "tax", "freight", "total")
 LINE = ("sku", "description", "quantity", "unit", "price", "amount", "delivery_date")
 
 

@@ -195,17 +195,19 @@ def send_reply(app: App, e: Event):
     held = None
     with app.db.begin() as s:
         r = s.scalars(select(Reply).where(Reply.id == uuid.UUID(e.data.reply_id)).with_for_update()).one()
-        src = s.get(Email, r.email_id)
+        src = s.get(Email, r.email_id) if r.email_id else None  # empty: a person started this email
         if r.status == "sending":  # a crash during an earlier send: it may have gone out
             r.status, held = "unclear", "A reply may or may not have been sent. Check the sent items"
         elif r.status != "queued":
             return
         else:
-            shadow = get_setting(s, "mode") == "shadow"
+            shadow, by_hand = get_setting(s, "mode") == "shadow", r.request_key.startswith(Reply.BY_HAND)
             sent = select(func.count()).select_from(Reply).where(Reply.status.in_(("sent", "sending", "unclear")))
             in_thread = s.scalar(sent.where(Reply.thread_key == r.thread_key))
             today = s.scalar(sent.where(Reply.recipient == r.recipient, Reply.created_at > now() - timedelta(days=1)))
-            if src.auto_generated:
+            if by_hand and not shadow:  # the switch and the limits are for automatic replies
+                r.status = "sending"
+            elif src is None or src.auto_generated:
                 r.status = "held"
             elif shadow or not get_setting(s, "replies_enabled"):
                 r.status, held = "held", None if shadow else "Automatic replies are switched off. Answer by hand"
@@ -213,7 +215,7 @@ def send_reply(app: App, e: Event):
                 r.status, held = "capped", "The limit on automatic replies is reached. Answer by hand"
             else:
                 r.status = "sending"
-        if held:
+        if held and src:
             emit(s, "email.review_required", src.id, reasons=[Reason(code=f"reply_{r.status}", message=held)])
         if r.status != "sending":
             return
@@ -221,8 +223,9 @@ def send_reply(app: App, e: Event):
         m["To"], m["Subject"] = r.recipient, re.sub(r"[\r\n]+", " ", r.subject)
         if app.cfg.graph_mailbox:
             m["From"] = app.cfg.graph_mailbox
-        m["Auto-Submitted"], m["X-Auto-Response-Suppress"] = "auto-replied", "All"
-        if src.message_id and re.fullmatch(r"<[^<>\s]+>", src.message_id):
+        if not by_hand:
+            m["Auto-Submitted"], m["X-Auto-Response-Suppress"] = "auto-replied", "All"
+        if src and src.message_id and re.fullmatch(r"<[^<>\s]+>", src.message_id):
             m["In-Reply-To"] = m["References"] = src.message_id
         m.set_content(r.body)
     status, problem = "sent", None
@@ -236,7 +239,9 @@ def send_reply(app: App, e: Event):
         status, problem = "unclear", "A reply may or may not have been sent. Check the sent items"
     with app.db.begin() as s:
         s.get(Reply, r.id).status = status
-        if problem:
+        if problem and r.email_id is None:
+            alert("email_unclear", reply_id=str(r.id))
+        elif problem:
             emit(s, "email.review_required", r.email_id, reasons=[Reason(code="reply_unclear", message=problem)])
 
 

@@ -3,6 +3,7 @@ import csv
 import io
 import subprocess
 import threading
+import time
 from datetime import timedelta
 from email.message import EmailMessage
 from pathlib import Path
@@ -10,6 +11,7 @@ from pathlib import Path
 from sqlalchemy import make_url
 
 from .cli import import_master, migrate
+from .scenarios import load as load_scenarios
 from .services.app import build
 from .shared import telemetry
 from .shared.config import Settings
@@ -72,19 +74,28 @@ def in_database(uri: str, name: str) -> str:
     return make_url(uri).set(drivername="postgresql+psycopg", database=name).render_as_string(hide_password=False)
 
 
-def run_dev(port: int):
+def local_database(folder: Path, cleanup: str | None = "stop", seconds: float = 120):
+    """After a hard stop PostgreSQL recovers first, for about 40 seconds. pgserver gives up after 10."""
     import pgserver
+    from pgserver.postgres_server import PostgresServer
+    folder, until = folder.resolve(), time.monotonic() + seconds
+    while True:
+        try:
+            return pgserver.get_server(folder, cleanup_mode=cleanup)
+        except (subprocess.TimeoutExpired, AssertionError):
+            PostgresServer._instances.pop(folder, None)  # it keeps the failed start and would hand it out again
+            if time.monotonic() > until:
+                raise
+            print("The local database is recovering after a sudden stop. Please wait.", flush=True)
+            time.sleep(3)
+
+
+def run_dev(port: int, scenarios: bool = True):
     import uvicorn
 
     from .api.app import create_app
     from .services.worker import run
-    for attempt in range(8):  # after a hard stop PostgreSQL recovers first, which can take longer than pgserver waits
-        try:
-            server = pgserver.get_server(Path(".localdb").resolve())
-            break
-        except subprocess.TimeoutExpired:
-            if attempt == 7:
-                raise
+    server = local_database(Path(".localdb"))
     server.psql("SELECT 'CREATE DATABASE poauto' WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname='poauto')\\gexec")
     url = in_database(server.get_uri(), "poauto")
     app = build(Settings(env="local", database_url=url, poll_seconds=10, _env_file=None))
@@ -99,6 +110,8 @@ def run_dev(port: int):
             s.get(Customer, "100001").rollout = "approval"
     sample_mail(app.mailbox.inbox)
     stop = threading.Event()
+    if scenarios:
+        load_scenarios(app, stop)
     t = threading.Thread(target=run, args=(app, list(SERVICES), stop), daemon=True)
     t.start()
     print(f"Open http://127.0.0.1:{port}", flush=True)
