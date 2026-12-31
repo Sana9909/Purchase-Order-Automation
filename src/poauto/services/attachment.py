@@ -87,6 +87,7 @@ def process(app: App, e: Event):
                 try:
                     blocks, view = app.reader.read(name, data)
                     save(app, m, row, blocks, view)
+                    row["ai_read"] = any(b.ai for b in blocks)
                 except Unreadable as x:
                     row["error"] = str(x)
             if row["error"]:

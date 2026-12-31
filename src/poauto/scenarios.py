@@ -91,6 +91,23 @@ Thanks,
 Priya, purchasing at Globex""", [])
 
 
+def scan(text: str, kind: str) -> bytes:
+    """A made-up scan: grey, slightly turned and not quite sharp."""
+    from PIL import Image, ImageDraw, ImageFilter, ImageFont
+    im = Image.new("L", (1240, 1000), 244)
+    ImageDraw.Draw(im).multiline_text((90, 70), text, font=ImageFont.load_default(size=28), fill=40, spacing=16)
+    out = io.BytesIO()
+    im.rotate(1.5, fillcolor=230).filter(ImageFilter.GaussianBlur(0.8)).save(out, kind)
+    return out.getvalue()
+
+
+def scans() -> list:
+    """Orders in images: they need an AI that reads images, and a person approves them."""
+    see = "Please see our purchase order attached."
+    return [("15", "Extra: Purchase order PO-S115 as a photo", see, [("PO-S115.jpg", scan(order("PO-S115"), "JPEG"))]),
+            ("16", "Extra: Purchase order PO-S116 as a scanned PDF", see, [("PO-S116.pdf", scan(order("PO-S116"), "PDF"))])]
+
+
 def raw(name, subject, body, files, server="local.test") -> bytes:
     m = EmailMessage()
     m["Authentication-Results"] = f"{server}; dmarc=pass"
@@ -114,7 +131,7 @@ def load(app, stop: threading.Event):
     with app.db.begin() as s:
         master(s)
     first, second = emails()
-    put(app.mailbox.inbox, first + ([free_text()] if app.cfg.llm != "rules" else []))
+    put(app.mailbox.inbox, first + ([free_text()] if app.cfg.llm != "rules" else []) + (scans() if app.cfg.reader != "local" else []))
 
     def later():
         while not stop.is_set():

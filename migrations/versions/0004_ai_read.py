@@ -1,0 +1,18 @@
+"""mark files that the AI read from an image
+
+Orders from such a file are never booked automatically.
+"""
+import sqlalchemy as sa
+from alembic import op
+revision = '0004'
+down_revision = '0003'
+branch_labels = None
+depends_on = None
+
+
+def upgrade():
+    op.add_column('attachments', sa.Column('ai_read', sa.Boolean(), server_default=sa.false(), nullable=False))
+
+
+def downgrade():
+    op.drop_column('attachments', 'ai_read')

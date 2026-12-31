@@ -8,7 +8,7 @@ from datetime import timedelta
 from email.message import EmailMessage
 from pathlib import Path
 
-from sqlalchemy import make_url
+from sqlalchemy import make_url, text
 
 from .cli import import_master, migrate
 from .scenarios import load as load_scenarios
@@ -95,7 +95,7 @@ def ai_settings() -> dict:
     cfg = Settings(env="local")
     if cfg.llm == "foundry":
         return {"llm": "rules"}
-    return {"llm": cfg.llm, **{k: getattr(cfg, k) for k in ("genailab_api_key", "genailab_base_url", "genailab_model")}}
+    return {"llm": cfg.llm, "reader": "genailab" if cfg.llm == "genailab" else "local", **{k: getattr(cfg, k) for k in ("genailab_api_key", "genailab_base_url", "genailab_model")}}
 
 
 def run_dev(port: int, scenarios: bool = True):
@@ -108,6 +108,10 @@ def run_dev(port: int, scenarios: bool = True):
     server.psql("SELECT 'CREATE DATABASE poauto' WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname='poauto')\\gexec")
     url = in_database(server.get_uri(), "poauto")
     app = build(Settings(env="local", database_url=url, poll_seconds=10, _env_file=None, **ai))
+    alone = app.db.kw["bind"].connect()  # kept open: the lock lasts as long as this copy runs
+    if not alone.scalar(text("SELECT pg_try_advisory_lock(20261231)")):
+        raise SystemExit("Another copy of poauto dev is already running on this data. Use that one, or stop it first with Ctrl+C.")
+    alone.commit()
     telemetry.setup("dev")
     migrate(app.db.kw["bind"])
     sample_master(Path(".data/master"))

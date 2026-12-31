@@ -28,9 +28,10 @@ class Block:
     row: int | None = None
     col: int | None = None
     line: int | None = None
+    ai: bool = False  # the AI wrote this text down from an image
 
     def position(self) -> dict:
-        return {k: v for k, v in asdict(self).items() if v is not None and k not in ("text", "confidence")}
+        return {k: v for k, v in asdict(self).items() if v is not None and k not in ("text", "confidence", "ai")}
 
 
 PDF, IMAGE, WORD, EXCEL, CSV_, TEXT = "pdf", "image", "word", "excel", "csv", "text"
@@ -60,7 +61,8 @@ class Reader:
             self._check_pdf(data)
             return self.layout.read(data, "application/pdf"), None
         if kind == IMAGE:
-            return self.layout.read(data, "application/octet-stream"), None
+            blocks = self.layout.read(data, "application/octet-stream")
+            return blocks, None if data.startswith((b"\x89PNG", b"\xff\xd8\xff")) else images_to_pdf(data)  # browsers cannot show TIFF or BMP
         if kind == WORD:
             pdf = self._convert(name, data, "pdf")
             self._check_pdf(pdf)
@@ -178,6 +180,96 @@ class LocalLayout:
         if not out:
             raise Unreadable("no text found; scanned pages need Document Intelligence")
         return out
+
+
+def open_image(data: bytes):
+    from PIL import Image
+    try:
+        im = Image.open(io.BytesIO(data))
+        if im.width * im.height > 100_000_000:
+            raise Unreadable("the image is too large")
+        im.load()
+        return im
+    except Unreadable:
+        raise
+    except Exception as e:
+        raise Unreadable("corrupt image") from e
+
+
+def frames(data: bytes, limit: int) -> list:
+    """The pages of an image file, upright. A TIFF can hold several."""
+    from PIL import ImageOps
+    im, out = open_image(data), []
+    if getattr(im, "n_frames", 1) > limit:
+        raise Unreadable("too many scanned pages")
+    for i in range(getattr(im, "n_frames", 1)):
+        try:
+            im.seek(i)
+            if im.width * im.height > 100_000_000:
+                raise Unreadable("the image is too large")
+            out.append(ImageOps.exif_transpose(im).convert("RGB"))
+        except (OSError, ValueError, EOFError, SyntaxError) as e:
+            raise Unreadable("corrupt image") from e
+    return out
+
+
+def images_to_pdf(data: bytes) -> bytes:
+    pages, out = frames(data, 200), io.BytesIO()
+    pages[0].save(out, "PDF", save_all=True, append_images=pages[1:], resolution=150)
+    return out.getvalue()
+
+
+class ImageReader:
+    """Digital PDF pages are read as they are. Images and scanned pages are written down by the AI, so a person must approve
+    what comes from them: the AI gives no positions, and a wrong character can look right."""
+    MAX_PAGES = 10
+
+    def __init__(self, transcribe):
+        self.transcribe = transcribe  # JPEG bytes -> list of (text, clear)
+
+    def read(self, data: bytes, mime: str) -> list[Block]:
+        out: list[Block] = []
+        if mime != "application/pdf":
+            for n, im in enumerate(frames(data, self.MAX_PAGES), 1):
+                self._add(out, im, n)
+        else:
+            import pdfplumber
+            import pypdfium2
+            with pdfplumber.open(io.BytesIO(data)) as pdf:
+                scanned = {p.page_number for p in pdf.pages if self._scanned(p)}
+                pages = len(pdf.pages)
+            if len(scanned) > self.MAX_PAGES:
+                raise Unreadable("too many scanned pages")
+            digital = [b for b in LocalLayout().read(data, mime) if b.page not in scanned] if len(scanned) < pages else []
+            doc = pypdfium2.PdfDocument(data) if scanned else None
+            try:
+                for n in range(1, pages + 1):
+                    if n in scanned:
+                        page = doc[n - 1]
+                        self._add(out, page.render(scale=min(2000 / max(page.get_size()), 4)).to_pil().convert("RGB"), n)
+                    for b in digital:
+                        if b.page == n:
+                            b.n = len(out) + 1
+                            out.append(b)
+            finally:
+                if doc:
+                    doc.close()
+        if not out:
+            raise Unreadable("no text found")
+        return out
+
+    @staticmethod
+    def _scanned(p) -> bool:
+        """No text, or a picture over most of the page: hidden text under a scan is often wrong."""
+        return any(i["width"] * i["height"] > 0.5 * p.width * p.height for i in p.images) or not p.extract_text_lines()
+
+    def _add(self, out: list[Block], im, page: int):
+        im.thumbnail((2000, 2000))
+        jpeg = io.BytesIO()
+        im.save(jpeg, "JPEG", quality=90)
+        for text, clear in self.transcribe(jpeg.getvalue()):
+            if text.strip():
+                out.append(Block(len(out) + 1, text.strip(), 0.95 if clear else 0.5, page=page, ai=True))
 
 
 class DocumentIntelligence:

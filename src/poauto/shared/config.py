@@ -45,7 +45,7 @@ class Settings(BaseSettings):
     foundry_input_cost_per_million: float = 0
     foundry_output_cost_per_million: float = 0
 
-    reader: Literal["local", "docintel"] = "local"
+    reader: Literal["local", "genailab", "docintel"] = "local"
     docintel_endpoint: str = ""
     soffice_path: str = "soffice"
 
@@ -86,8 +86,10 @@ class Settings(BaseSettings):
         has_key = bool(self.genailab_api_key.get_secret_value().strip())
         if self.env == "local" and "llm" not in self.model_fields_set and has_key:
             self.llm = "genailab"
-        if self.llm == "genailab" and not has_key:
-            raise ValueError("PO_GENAILAB_API_KEY is required when PO_LLM=genailab")
+            if "reader" not in self.model_fields_set:
+                self.reader = "genailab"
+        if "genailab" in (self.llm, self.reader) and not has_key:
+            raise ValueError("PO_GENAILAB_API_KEY is required to use GenAI Lab")
         return self
 
     @model_validator(mode="after")
@@ -101,8 +103,7 @@ class Settings(BaseSettings):
                               ("reader", "local"), ("scanner", "signature"), ("auth", "dev")]
             if getattr(self, name) == bad
         ]
-        if self.llm == "genailab":
-            problems.append("PO_LLM=genailab is for local use only")
+        problems += [f"PO_{n.upper()}=genailab is for local use only" for n in ("llm", "reader") if getattr(self, n) == "genailab"]
         if self.env == "production" and self.sap == "mock":
             problems.append("PO_SAP=mock is not allowed in production")
         needed = ["servicebus_namespace", "blob_account_url", "graph_mailbox", "graph_client_state", "public_url",

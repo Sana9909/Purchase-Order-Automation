@@ -53,3 +53,6 @@ Open **Mailbox** and choose **New email…**. It goes to one address, from the s
 - **Fields read correctly**: share of fields in booked orders that nobody had to change.
 - **Emails by result**: each email counts once. *Processed* is everything that is no longer being worked on by the app.
 - **SAP, without an answer**: SAP did not reply in time. The app then looks in SAP before anything is sent again.
+
+## Orders in a photo or scan
+On one computer with a GenAI Lab key, the AI writes down the text of an image or scanned page. These orders are never booked automatically. Compare every value with the image before you approve: the page cannot mark where a value was found. At most 10 scanned pages per file are read.

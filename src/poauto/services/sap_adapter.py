@@ -10,7 +10,7 @@ from ..shared import states
 from ..shared.db import get_setting
 from ..shared.errors import Pause
 from ..shared.events import Event, Reason, emit
-from ..shared.models import Customer, LineItem, PurchaseOrder, SapCall, ShadowResult, now
+from ..shared.models import Attachment, Customer, LineItem, PurchaseOrder, SapCall, ShadowResult, now
 from ..shared.steps import run_step
 from ..shared.telemetry import alert, correlation_id
 from .app import App
@@ -98,6 +98,8 @@ def blocked(s, po: PurchaseOrder) -> str | None:
         return "Booking is not switched on for this customer"
     if po.auto_booked and not get_setting(s, "auto_create_enabled"):
         return "Automatic booking was switched off"
+    if po.auto_booked and po.attachment_id and s.get(Attachment, po.attachment_id).ai_read:
+        return "Orders read from an image need approval"
     if not po.auto_booked and not po.approved_by:
         return "No approval is recorded"
     return None

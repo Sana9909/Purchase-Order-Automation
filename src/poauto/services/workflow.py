@@ -10,7 +10,7 @@ from sqlalchemy import case, func, or_, select
 from ..shared import states as st
 from ..shared.db import get_setting
 from ..shared.events import Event, Reason, emit
-from ..shared.models import (AuditLog, Customer, Email, FieldValue, LineItem, Material, MaterialMap, PurchaseOrder, Reply, ReviewTask,
+from ..shared.models import (Attachment, AuditLog, Customer, Email, FieldValue, LineItem, Material, MaterialMap, PurchaseOrder, Reply, ReviewTask,
                              ShipTo, now)
 from .app import App
 from .rules import WAIVABLE, squash
@@ -64,6 +64,11 @@ def to_review(s, po, reasons: list[dict], actor: str):
     s.add(ReviewTask(po_id=po.id, email_id=po.email_id, reasons=reasons))
 
 
+def ai_read(s, po) -> bool:
+    """The AI wrote the text down from an image, so nothing independent confirms it."""
+    return bool(po.attachment_id and s.get(Attachment, po.attachment_id).ai_read)
+
+
 def on_simulated(app: App, e: Event):
     with app.db.begin() as s:
         po = locked(s, e)
@@ -74,13 +79,14 @@ def on_simulated(app: App, e: Event):
             answer_enquiry(s, po)
             return
         c = s.get(Customer, po.customer_id)
-        auto = (get_setting(s, "mode") == "live" and c.rollout == "auto" and get_setting(s, "auto_create_enabled") and not po.waivers)
+        auto = (get_setting(s, "mode") == "live" and c.rollout == "auto" and get_setting(s, "auto_create_enabled") and not po.waivers and not ai_read(s, po))
         if auto:
             po.auto_booked = True
             request_create(s, po, "automatic")
         else:
             st.transition(s, po, st.AWAITING, "workflow")
-            s.add(ReviewTask(po_id=po.id, email_id=po.email_id, type="approval"))
+            check = [Reason(code="read_from_image", message="The AI read this order from an image. Compare every value with the image before you approve").model_dump()]
+            s.add(ReviewTask(po_id=po.id, email_id=po.email_id, type="approval", reasons=check if ai_read(s, po) else []))
 
 
 def request_create(s, po, actor):

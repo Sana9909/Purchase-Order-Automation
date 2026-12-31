@@ -27,7 +27,8 @@ def build(cfg: Settings) -> App:
     if {cfg.storage, cfg.bus, cfg.mailbox, cfg.llm, cfg.reader} & {"azure", "servicebus", "graph", "foundry", "docintel"}:
         from azure.identity import DefaultAzureCredential
         cred = DefaultAzureCredential()
-    layout = reader.LocalLayout() if cfg.reader == "local" else reader.DocumentIntelligence(cfg.docintel_endpoint, cred)
+    layout = (reader.LocalLayout() if cfg.reader == "local" else reader.ImageReader(llm.GenAiLabLlm(cfg, db).read_image) if cfg.reader == "genailab"
+              else reader.DocumentIntelligence(cfg.docintel_endpoint, cred))
     return App(
         cfg=cfg, db=db,
         bus=PostgresBus(db, cfg.max_deliveries, cfg.lock_seconds, cfg.outage_hours) if cfg.bus == "postgres"

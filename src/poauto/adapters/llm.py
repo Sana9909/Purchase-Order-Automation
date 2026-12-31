@@ -1,4 +1,5 @@
 """The LLM reads; ordinary code decides. It gets no tools and can only return the fixed JSON."""
+import base64
 import json
 import logging
 import re
@@ -9,10 +10,10 @@ import httpx
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from ..shared.models import LlmCall
-from .reader import Block
+from .reader import Block, Unreadable
 
 log = logging.getLogger("poauto.llm")
-PROMPT_VERSION = "2026-12-3"
+PROMPT_VERSION = "2026-12-4"
 CATEGORIES = ("new_po", "availability_enquiry", "status_enquiry", "po_change", "po_cancellation", "other")
 
 
@@ -64,6 +65,15 @@ class PoNumbers(Strict):
     numbers: list[str]
 
 
+class ImageLine(Strict):
+    text: str
+    clear: bool
+
+
+class ImageText(Strict):
+    lines: list[ImageLine]
+
+
 class Translation(Strict):
     text: str
 
@@ -75,13 +85,18 @@ EXTRACT = UNTRUSTED + (
     "written, in its original language and number format: do not translate, convert, calculate or complete it. "
     "List in 'blocks' the numbers of the blocks that contain the value. If a value is not written, use null and []. "
     "'sku' is the item or part number. 'price' is the unit price. 'po_date' is the date of the order itself, not of delivery. 'buyer_name' is the buying company, never a person. 'bill_to' is the invoice address. Dates and currencies are copied as written. "
-    "Keep separate orders separate. If the text holds no order, return an empty list.")
+    "Keep separate orders separate. An availability enquiry is returned as one order with its lines, even without a PO number, price or "
+    "address. If the text holds neither an order nor an enquiry about goods, return an empty list.")
 CLASSIFY = UNTRUSTED + (
     f"Classify the email. category is one of {', '.join(CATEGORIES)}. new_po: places an order. availability_enquiry: asks "
     "whether goods or prices are available, without ordering. status_enquiry: asks about an order already placed. "
     "po_change: changes or replaces an earlier order. po_cancellation: cancels one. Use other when none fits. "
     "language is the ISO 639-1 code. mentions_change_or_cancellation is true if any part may change or cancel an earlier order.")
 NUMBERS = UNTRUSTED + "List the customer purchase order numbers the email asks about, copied exactly as written."
+READ_IMAGE = UNTRUSTED + (
+    "Write down all text in the image, line by line, from top to bottom, exactly as written. Put the cells of one table row in one "
+    "line, separated by spaces. Do not correct, translate, calculate or complete anything. 'clear' is false if any character of the "
+    "line is hard to read or a guess. Leave out what cannot be read at all. If there is no text, return an empty list.")
 TRANSLATE = UNTRUSTED + "Translate the text into English. Return only the translation."
 
 
@@ -107,7 +122,7 @@ class FoundryLlm:
     def _key(self) -> str:
         return self.cred.get_token("https://cognitiveservices.azure.com/.default").token
 
-    def _ask(self, purpose: str, system: str, user: str, model: type[BaseModel]):
+    def _ask(self, purpose: str, system: str, user: str | list, model: type[BaseModel]):
         r = self.http.post(
             self.url, headers={"Authorization": f"Bearer {self._key()}"},
             json={**self.options,
@@ -164,6 +179,18 @@ class GenAiLabLlm(FoundryLlm):
 
     def _key(self) -> str:
         return self.cfg.genailab_api_key.get_secret_value().strip()
+
+    def read_image(self, jpeg: bytes) -> list[tuple[str, bool]]:
+        url = "data:image/jpeg;base64," + base64.b64encode(jpeg).decode()
+        try:
+            got = self._ask("read_image", READ_IMAGE, [{"type": "image_url", "image_url": {"url": url, "detail": "high"}}], ImageText)
+        except httpx.HTTPStatusError as x:
+            if x.response.status_code == 400:
+                raise Unreadable("the AI refused the image") from x
+            raise
+        except ValueError as x:
+            raise Unreadable("the AI could not read the image") from x
+        return [(line.text, line.clear) for line in got.lines]
 
     def problem(self) -> str | None:
         """Check the key and the model without sending any text."""

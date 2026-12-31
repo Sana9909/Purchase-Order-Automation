@@ -89,6 +89,7 @@ class Attachment(Base):
     path: Mapped[str]
     view_path: Mapped[str | None]
     blocks_path: Mapped[str | None]
+    ai_read: Mapped[bool] = mapped_column(default=False, server_default=text("false"))  # read from an image by the AI: a person must approve
     error: Mapped[str | None]
 
 

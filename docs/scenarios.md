@@ -26,4 +26,4 @@ Also there: the same PO sent twice (stopped), and two POs in one file.
 
 ## Needs the real systems
 
-On one computer, Word files need LibreOffice, and images and scans need Azure Document Intelligence. With a [TCS GenAI Lab key](../README.md#run-it-on-one-computer) the real AI is used, and one more sample is loaded: PO-S114, an order in plain sentences that the stand-in cannot read. Without a key, the AI stand-in reads labelled English or German orders only, and translates a few sample phrases.
+On one computer, Word files need LibreOffice, and images and scans need a GenAI Lab key. With a [TCS GenAI Lab key](../README.md#run-it-on-one-computer) the real AI is used, and three more samples are loaded: PO-S114 is an order in plain sentences, PO-S115 a photo and PO-S116 a scanned PDF. The last two always wait for approval, even for a customer on automatic booking. Without a key, the AI stand-in reads labelled English or German orders only, and translates a few sample phrases.
