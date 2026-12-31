@@ -36,6 +36,23 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npm audit --omit=dev --audit-level=high
+  browser:  # clicks through review, approval and admin in a real browser, against the app with stand-ins
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: web/package-lock.json }
+      - run: pip install --require-hashes -r requirements.lock
+      - run: pip install -e ".[dev]"
+      - run: npm --prefix web ci
+      - run: npm --prefix web run build
+      - run: npm --prefix web run test:e2e
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with: { name: browser-report, path: web/playwright-report, retention-days: 7 }
   infra:
     runs-on: ubuntu-latest
     steps:

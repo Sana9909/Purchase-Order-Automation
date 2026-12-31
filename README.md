@@ -20,7 +20,11 @@ Open http://127.0.0.1:8000. Drop more `.eml` files into `.data/mailbox/inbox`; r
 
 ```powershell
 .venv\Scripts\python -m pytest -q -n 4
+npm --prefix web run build
+npm --prefix web run test:e2e
 ```
+
+The second test run clicks through review, approval and admin in the browser that is already installed (Edge on Windows, Chrome elsewhere). It starts its own copy of the app in a temporary folder, so your `.data` is not touched. The build comes first because the tests use the built web app.
 
 ## How it works
 
