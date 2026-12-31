@@ -11,13 +11,14 @@ import httpx
 import pytest
 from helpers import message, order_text
 from poauto.adapters import sap
-from poauto.adapters.llm import FoundryLlm
+from poauto.adapters.llm import FoundryLlm, GenAiLabLlm
 from poauto.adapters.mailbox import GraphMailbox, SendUnclear
 from poauto.adapters.reader import DocumentIntelligence, Unreadable
 from poauto.adapters.scanner import ClamAv
 from poauto.cli import grant_app_role
 from poauto.services import worker
 from poauto.shared.bus import ServiceBusBus
+from poauto.dev import ai_settings
 from poauto.shared.config import Settings
 from poauto.shared.errors import outage
 from poauto.shared.events import SERVICES, Event
@@ -333,3 +334,50 @@ def test_migrations_build_exactly_the_tables_the_code_expects(kit):
     from poauto.shared.models import Base
     with kit.db.kw["bind"].connect() as c:
         assert compare_metadata(MigrationContext.configure(c), Base.metadata) == []
+
+
+def lab(kit, *answers, model="azure/genailab-maas-gpt-4.1-mini"):
+    left, seen = list(answers), []
+
+    def answer(r):
+        seen.append(r)
+        return left.pop(0)
+    a = GenAiLabLlm(Settings(env="local", genailab_api_key=" test-key ", genailab_model=model, _env_file=None), kit.db)
+    a.http = httpx.Client(transport=httpx.MockTransport(answer))
+    return a, seen
+
+
+def test_genailab_call(kit):
+    good = json.dumps({"category": "new_po", "language": "en", "mentions_change_or_cancellation": False})
+    a, seen = lab(kit, chat(good))
+    assert a.classify("s", "b", []).category == "new_po" and kit.all(LlmCall)[0].purpose == "classify"
+    body = json.loads(seen[0].content)
+    assert str(seen[0].url) == "https://genailab.tcs.in/v1/chat/completions" and seen[0].headers["authorization"] == "Bearer test-key"
+    assert body["model"] == "azure/genailab-maas-gpt-4.1-mini" and body["temperature"] == 0 and body["response_format"]["json_schema"]["strict"]
+    a, seen = lab(kit, chat(good), model="azure/genailab-maas-gpt-5-mini")
+    a.classify("s", "b", [])
+    assert "temperature" not in json.loads(seen[0].content)
+    assert "test-key" not in repr(a.cfg)
+
+
+@pytest.mark.parametrize("answer, says", [
+    (httpx.Response(200, json={"data": [{"id": "azure/genailab-maas-gpt-4.1-mini"}]}), None), (httpx.Response(401), "refused the API key"),
+    (httpx.Response(200, json={"data": [{"id": "other"}]}), "one of: other"), (httpx.Response(502), "502")])
+def test_genailab_check(kit, answer, says):
+    got = lab(kit, answer)[0].problem()
+    assert got is None if says is None else says in got
+
+
+def test_the_key_alone_switches_the_ai_on(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    for k in ("PO_LLM", "PO_GENAILAB_API_KEY"):
+        monkeypatch.delenv(k, raising=False)
+    env = tmp_path / ".env"
+    env.write_text("PO_GENAILAB_API_KEY=\n")
+    assert ai_settings()["llm"] == "rules"
+    env.write_text("PO_GENAILAB_API_KEY=abc\nPO_SAP=s4hana\n", encoding="utf-8-sig")  # Notepad may add a mark at the start
+    got = ai_settings()
+    assert got["llm"] == "genailab" and got["genailab_api_key"].get_secret_value() == "abc" and "sap" not in got
+    assert Settings(env="local", llm="rules").llm == "rules"
+    with pytest.raises(ValueError, match="genailab is for local use only"):
+        Settings(env="staging", llm="genailab")

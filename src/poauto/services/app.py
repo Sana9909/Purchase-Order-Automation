@@ -38,6 +38,6 @@ def build(cfg: Settings) -> App:
         else mailbox.GraphMailbox(cfg.graph_mailbox, cred, cfg.public_url, cfg.graph_client_state),
         reader=reader.Reader(layout, cfg.soffice_path, cfg.max_pages),
         scanner=scanner.SignatureScanner() if cfg.scanner == "signature" else scanner.ClamAv(cfg.clamav_host, cfg.clamav_port),
-        llm=llm.RulesLlm() if cfg.llm == "rules" else llm.FoundryLlm(cfg, cred, db),
+        llm=llm.RulesLlm() if cfg.llm == "rules" else llm.GenAiLabLlm(cfg, db) if cfg.llm == "genailab" else llm.FoundryLlm(cfg, cred, db),
         sap=sap.MockSap(db) if cfg.sap == "mock" else sap.S4Hana(cfg),
     )

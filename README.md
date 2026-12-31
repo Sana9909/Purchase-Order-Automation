@@ -16,6 +16,19 @@ npm --prefix web run build
 
 Open http://127.0.0.1:8000. Drop more `.eml` files into `.data/mailbox/inbox`; replies appear in `.data/mailbox/sent`. [The sample emails](docs/scenarios.md) cover every scenario of the use case brief.
 
+**Use the real AI (TCS GenAI Lab)**
+
+1. Copy `.env.example` to `.env`, and put your key after `PO_GENAILAB_API_KEY=`. Git ignores this file.
+2. Check it. This sends one made-up order:
+
+```powershell
+.venv\Scripts\poauto check-ai
+```
+
+3. Restart `poauto dev`. Its first lines say which AI is used.
+
+The text of emails and files then goes to GenAI Lab, so use sample or approved data only. Staging and production use Azure AI Foundry and refuse GenAI Lab. Remove the key to go back to the stand-in.
+
 ## Test it
 
 ```powershell

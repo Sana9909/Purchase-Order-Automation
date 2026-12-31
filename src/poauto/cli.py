@@ -101,6 +101,37 @@ def evaluate(app, folder: Path) -> dict:
             "samples": {k: len(v) for k, v in samples.items()}}
 
 
+def check_ai(cfg: Settings):
+    """Uses made-up text only, and no database."""
+    import httpx
+
+    from .adapters.llm import GenAiLabLlm
+    from .adapters.reader import text_blocks
+    from .scenarios import free_text
+    if cfg.llm != "genailab":
+        sys.exit("No key found. Put it after PO_GENAILAB_API_KEY= in the .env file, in the folder where you run this.")
+    ai = GenAiLabLlm(cfg, None)
+    if problem := ai.problem():
+        sys.exit(problem)
+    _, subject, body, _ = free_text()
+    try:
+        kind = ai.classify(subject, body, [])
+        orders = ai.extract(text_blocks(body)).orders
+        english = ai.translate("Guten Tag, bitte liefern Sie 400 Schrauben.")
+    except httpx.HTTPStatusError as x:
+        sys.exit(f"The key works, but {cfg.genailab_model} answered with error {x.response.status_code}: {x.response.text[:300]}")
+    except (httpx.HTTPError, ValueError) as x:
+        sys.exit(f"The key works, but {cfg.genailab_model} gave no usable answer: {type(x).__name__}: {x}")
+    print(f"Model: {cfg.genailab_model}\nType: {kind.category}, language: {kind.language}\nTranslation: {english}")
+    for o in orders:
+        for name, c in [*o, *((f"line {i} {n}", c) for i, line in enumerate(o.lines, 1) for n, c in line)]:
+            if name != "lines" and c.value:
+                print(f"  {name}: {c.value}")
+    if len(orders) != 1 or orders[0].po_number.value != "PO-S114":
+        sys.exit("The AI answered, but did not read the order correctly.")
+    print("The AI works.")
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog="poauto")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -116,12 +147,15 @@ def main(argv=None):
     e.add_argument("--min-accuracy", type=float, default=0)
     d = sub.add_parser("dev", help="run everything on this computer with stand-ins and sample data")
     d.add_argument("--port", type=int, default=8000)
+    sub.add_parser("check-ai", help="send one made-up order to the AI and show what it read")
     o = p.parse_args(argv)
 
     if o.cmd == "dev":
         from .dev import run_dev
         return run_dev(o.port)
     cfg = Settings()
+    if o.cmd == "check-ai":
+        return check_ai(cfg)
     from .shared import telemetry
     telemetry.setup(o.services[0] if o.cmd == "worker" and len(o.services) == 1 else o.cmd, cfg.applicationinsights_connection_string)
     if o.cmd == "api":

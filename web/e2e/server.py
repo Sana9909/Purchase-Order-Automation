@@ -39,6 +39,7 @@ def stop_with_parent():
 if __name__ == "__main__":
     port, folder = int(sys.argv[1]), Path(sys.argv[2])
     os.chdir(folder)
+    os.environ["PO_LLM"] = "rules"  # never send test data to a real AI
     inbox = Path(".data/mailbox/inbox")
     inbox.mkdir(parents=True, exist_ok=True)
     seed(inbox)

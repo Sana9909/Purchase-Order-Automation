@@ -1,12 +1,12 @@
 """Settings come from environment variables prefixed PO_. Secrets reach them as Key Vault references."""
 from typing import Literal
 
-from pydantic import model_validator
+from pydantic import SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_prefix="PO_", env_file=".env", extra="ignore")
+    model_config = SettingsConfigDict(env_prefix="PO_", env_file=".env", env_file_encoding="utf-8-sig", extra="ignore")
 
     env: Literal["local", "test", "staging", "production"] = "local"
     database_url: str = "postgresql+psycopg://postgres@127.0.0.1:5432/postgres"
@@ -35,7 +35,11 @@ class Settings(BaseSettings):
     trusted_authserv_id: str = ""
     poll_seconds: int = 60
 
-    llm: Literal["rules", "foundry"] = "rules"
+    llm: Literal["rules", "genailab", "foundry"] = "rules"
+    # TCS GenAI Lab. On one computer the key alone switches it on.
+    genailab_api_key: SecretStr = SecretStr("")
+    genailab_base_url: str = "https://genailab.tcs.in/v1"
+    genailab_model: str = "azure/genailab-maas-gpt-4.1-mini"
     foundry_endpoint: str = ""
     foundry_deployment: str = ""
     foundry_input_cost_per_million: float = 0
@@ -78,6 +82,15 @@ class Settings(BaseSettings):
     applicationinsights_connection_string: str = ""
 
     @model_validator(mode="after")
+    def choose_ai(self):
+        has_key = bool(self.genailab_api_key.get_secret_value().strip())
+        if self.env == "local" and "llm" not in self.model_fields_set and has_key:
+            self.llm = "genailab"
+        if self.llm == "genailab" and not has_key:
+            raise ValueError("PO_GENAILAB_API_KEY is required when PO_LLM=genailab")
+        return self
+
+    @model_validator(mode="after")
     def refuse_unsafe_deployment(self):
         """A deployed environment must never start on a local stand-in."""
         if self.env not in ("staging", "production"):
@@ -88,6 +101,8 @@ class Settings(BaseSettings):
                               ("reader", "local"), ("scanner", "signature"), ("auth", "dev")]
             if getattr(self, name) == bad
         ]
+        if self.llm == "genailab":
+            problems.append("PO_LLM=genailab is for local use only")
         if self.env == "production" and self.sap == "mock":
             problems.append("PO_SAP=mock is not allowed in production")
         needed = ["servicebus_namespace", "blob_account_url", "graph_mailbox", "graph_client_state", "public_url",

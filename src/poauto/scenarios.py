@@ -65,7 +65,7 @@ def emails() -> tuple[list, list]:
         ("04", "Scenario 4: Purchase order PO-S104 without currency", see, [("PO-S104.pdf", pdf(order("PO-S104", currency="")))]),
         ("05", "Scenario 5: Is this item available?", "Hello,\n\nis this item available?\nNUT-20 500 EA", []),
         ("08", "Scenario 8: Invitation to our open day", "Hello,\n\nwe would like to invite you to our open day next month.", []),
-        ("09", "Scenario 9: Purchase order PO-S109, SAP refuses the item", see, [("PO-S109.pdf", pdf(order("PO-S109", ["BLOCKED-1 100 EA 2.50 250.00"])))]),
+        ("09", "Scenario 9: Purchase order PO-S109", see, [("PO-S109.pdf", pdf(order("PO-S109", ["BLOCKED-1 100 EA 2.50 250.00"])))]),
         ("12", "Extra: Two orders in one file", "Please see our purchase orders attached.", [("orders.pdf", pdf(two))]),
         ("13", "Extra: Purchase order PO-S113 with every header field", see, [("PO-S113.pdf", pdf(order("PO-S113").replace(
             "Currency", f"Bill to: Globex Accounts, 7 River Road, Leeds\nPayment terms: 30 days net\nPO date: {now().date()}\nCurrency")))]),
@@ -76,6 +76,19 @@ def emails() -> tuple[list, list]:
         ("11", "Extra: Purchase order PO-S101 sent twice", "Sending our purchase order again.", [("PO-S101-copy.pdf", pdf(order("PO-S101")))]),
     ]
     return first, second
+
+
+def free_text() -> tuple:
+    """An order in plain sentences: only a real AI model can read it."""
+    due = (now() + timedelta(days=45)).date()
+    return ("14", "Extra: Order PO-S114 in plain sentences", f"""Hi team,
+
+could you please send us 100 EA of BOLT-10? We agreed on 2.50 EUR each, so 250.00 EUR in total.
+Our reference for this purchase order is PO-S114. We need the goods by {due}.
+They should go to {SHIP}.
+
+Thanks,
+Priya, purchasing at Globex""", [])
 
 
 def raw(name, subject, body, files, server="local.test") -> bytes:
@@ -101,7 +114,7 @@ def load(app, stop: threading.Event):
     with app.db.begin() as s:
         master(s)
     first, second = emails()
-    put(app.mailbox.inbox, first)
+    put(app.mailbox.inbox, first + ([free_text()] if app.cfg.llm != "rules" else []))
 
     def later():
         while not stop.is_set():

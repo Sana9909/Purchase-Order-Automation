@@ -2,6 +2,7 @@
 import json
 import logging
 import re
+import ssl
 from decimal import Decimal
 
 import httpx
@@ -11,7 +12,7 @@ from ..shared.models import LlmCall
 from .reader import Block
 
 log = logging.getLogger("poauto.llm")
-PROMPT_VERSION = "2026-12-2"
+PROMPT_VERSION = "2026-12-3"
 CATEGORIES = ("new_po", "availability_enquiry", "status_enquiry", "po_change", "po_cancellation", "other")
 
 
@@ -73,7 +74,7 @@ EXTRACT = UNTRUSTED + (
     "Extract every purchase order (or availability enquiry) from the numbered text blocks. Copy each value exactly as "
     "written, in its original language and number format: do not translate, convert, calculate or complete it. "
     "List in 'blocks' the numbers of the blocks that contain the value. If a value is not written, use null and []. "
-    "'sku' is the item or part number. 'price' is the unit price. 'po_date' is the date of the order itself, not of delivery. 'bill_to' is the invoice address. Dates and currencies are copied as written. "
+    "'sku' is the item or part number. 'price' is the unit price. 'po_date' is the date of the order itself, not of delivery. 'buyer_name' is the buying company, never a person. 'bill_to' is the invoice address. Dates and currencies are copied as written. "
     "Keep separate orders separate. If the text holds no order, return an empty list.")
 CLASSIFY = UNTRUSTED + (
     f"Classify the email. category is one of {', '.join(CATEGORIES)}. new_po: places an order. availability_enquiry: asks "
@@ -100,13 +101,16 @@ class FoundryLlm:
         self.cfg, self.cred, self.db = cfg, credential, db
         self.model_version = cfg.foundry_deployment
         self.http = httpx.Client(timeout=180)
+        self.url = f"{cfg.foundry_endpoint.rstrip('/')}/openai/v1/chat/completions"
+        self.options = {"model": cfg.foundry_deployment}
+
+    def _key(self) -> str:
+        return self.cred.get_token("https://cognitiveservices.azure.com/.default").token
 
     def _ask(self, purpose: str, system: str, user: str, model: type[BaseModel]):
-        token = self.cred.get_token("https://cognitiveservices.azure.com/.default").token
         r = self.http.post(
-            f"{self.cfg.foundry_endpoint.rstrip('/')}/openai/v1/chat/completions",
-            headers={"Authorization": f"Bearer {token}"},
-            json={"model": self.cfg.foundry_deployment,
+            self.url, headers={"Authorization": f"Bearer {self._key()}"},
+            json={**self.options,
                   "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
                   "response_format": {"type": "json_schema", "json_schema": {
                       "name": purpose, "strict": True, "schema": close(model.model_json_schema())}}})
@@ -114,10 +118,11 @@ class FoundryLlm:
         body = r.json()
         use = body.get("usage", {})
         i, o = use.get("prompt_tokens", 0), use.get("completion_tokens", 0)
-        with self.db.begin() as s:
-            s.add(LlmCall(purpose=purpose, model=body.get("model", self.model_version), input_tokens=i, output_tokens=o,
-                          cost=Decimal(str((i * self.cfg.foundry_input_cost_per_million
-                                            + o * self.cfg.foundry_output_cost_per_million) / 1e6))))
+        if self.db:
+            with self.db.begin() as s:
+                s.add(LlmCall(purpose=purpose, model=body.get("model", self.model_version), input_tokens=i, output_tokens=o,
+                              cost=Decimal(str((i * self.cfg.foundry_input_cost_per_million
+                                                + o * self.cfg.foundry_output_cost_per_million) / 1e6))))
         choice = body["choices"][0]
         if choice.get("finish_reason") != "stop":  # a cut-off answer could drop order lines
             raise ValueError("incomplete LLM answer")
@@ -142,6 +147,38 @@ class FoundryLlm:
 
     def translate(self, text: str) -> str:
         return self._ask("translate", TRANSLATE, text[:20000], Translation).text
+
+
+class GenAiLabLlm(FoundryLlm):
+    """TCS GenAI Lab: the same calls as Foundry, on its OpenAI-compatible gateway, with an API key."""
+
+    def __init__(self, cfg, db):
+        super().__init__(cfg, None, db)
+        self.model_version = cfg.genailab_model
+        self.base = cfg.genailab_base_url.rstrip("/")
+        self.url = f"{self.base}/chat/completions"
+        # GPT-5 models accept their default temperature only.
+        self.options = {"model": cfg.genailab_model, **({} if "gpt-5" in cfg.genailab_model else {"temperature": 0})}
+        # The company network uses its own certificates. They are in the computer's store, not in Python's list.
+        self.http = httpx.Client(timeout=180, verify=ssl.create_default_context())
+
+    def _key(self) -> str:
+        return self.cfg.genailab_api_key.get_secret_value().strip()
+
+    def problem(self) -> str | None:
+        """Check the key and the model without sending any text."""
+        try:
+            r = self.http.get(f"{self.base}/models", headers={"Authorization": f"Bearer {self._key()}"}, timeout=20)
+        except httpx.HTTPError as x:
+            return f"GenAI Lab cannot be reached ({type(x).__name__}). Check the network or VPN."
+        if r.status_code in (401, 403):
+            return "GenAI Lab refused the API key. Check PO_GENAILAB_API_KEY in the .env file."
+        if r.status_code != 200:
+            return f"GenAI Lab answered with error {r.status_code}."
+        names = sorted(str(m.get("id")) for m in r.json().get("data", []))
+        if names and self.cfg.genailab_model not in names:
+            return f"This key cannot use the model {self.cfg.genailab_model}. Set PO_GENAILAB_MODEL to one of: {', '.join(names)}"
+        return None
 
 
 class RulesLlm:

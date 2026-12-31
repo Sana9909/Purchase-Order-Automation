@@ -90,15 +90,24 @@ def local_database(folder: Path, cleanup: str | None = "stop", seconds: float = 
             time.sleep(3)
 
 
+def ai_settings() -> dict:
+    """Only the AI settings of .env. Nothing else in it may point this local run, with its sample orders, at a real system."""
+    cfg = Settings(env="local")
+    if cfg.llm == "foundry":
+        return {"llm": "rules"}
+    return {"llm": cfg.llm, **{k: getattr(cfg, k) for k in ("genailab_api_key", "genailab_base_url", "genailab_model")}}
+
+
 def run_dev(port: int, scenarios: bool = True):
     import uvicorn
 
     from .api.app import create_app
     from .services.worker import run
+    ai = ai_settings()
     server = local_database(Path(".localdb"))
     server.psql("SELECT 'CREATE DATABASE poauto' WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname='poauto')\\gexec")
     url = in_database(server.get_uri(), "poauto")
-    app = build(Settings(env="local", database_url=url, poll_seconds=10, _env_file=None))
+    app = build(Settings(env="local", database_url=url, poll_seconds=10, _env_file=None, **ai))
     telemetry.setup("dev")
     migrate(app.db.kw["bind"])
     sample_master(Path(".data/master"))
@@ -114,6 +123,12 @@ def run_dev(port: int, scenarios: bool = True):
         load_scenarios(app, stop)
     t = threading.Thread(target=run, args=(app, list(SERVICES), stop), daemon=True)
     t.start()
+    if app.cfg.llm == "genailab":
+        print(f"AI: TCS GenAI Lab, model {app.cfg.genailab_model}. The text of emails and files is sent to it.", flush=True)
+        if problem := app.llm.problem():
+            print(f"AI PROBLEM: {problem} New emails wait until this is fixed.", flush=True)
+    else:
+        print("AI: local stand-in. Add PO_GENAILAB_API_KEY to the .env file to use TCS GenAI Lab.", flush=True)
     print(f"Open http://127.0.0.1:{port}", flush=True)
     try:
         uvicorn.run(create_app(app), host="127.0.0.1", port=port, log_config=None)

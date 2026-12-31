@@ -31,7 +31,7 @@ REALISTIC = {"ai_seconds": 8.0, "read_seconds": 4.0, "sap_seconds": 0.8}
 
 def settings(url: str, folder: Path):
     from poauto.shared.config import Settings
-    return Settings(env="local", database_url=url, storage_path=str(folder / "files"), mailbox_path=str(folder / "mail"), poll_seconds=5, _env_file=None)
+    return Settings(env="local", llm="rules", database_url=url, storage_path=str(folder / "files"), mailbox_path=str(folder / "mail"), poll_seconds=5, _env_file=None)
 
 
 # ---- one service in its own process ----
